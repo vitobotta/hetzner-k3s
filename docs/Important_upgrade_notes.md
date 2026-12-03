@@ -1,5 +1,15 @@
 # Important Upgrade Notes
 
+## Hetzner CCM and CSI Driver Move to Kubernetes 1.34 and Later - Friday, December 4, 2026
+
+The default manifests for the Hetzner Cloud Controller Manager (`v1.33.0` to `v1.39.3`) and the CSI driver (`v2.21.2` to `v2.24.3`) are new. Upstream dropped Kubernetes 1.33 support in the Cloud Controller Manager v1.38.0 and in the CSI driver v2.24.0, so a cluster on 1.33 or older should either pin the previous URLs (`addons.cloud_controller_manager.manifest_url` to the `v1.33.0` `ccm-networks.yaml`, `addons.csi_driver.manifest_url` to `v2.21.2`) or upgrade k3s first. The samples in the docs now use `v1.34.13+k3s1`, which is the release the Cluster Autoscaler default is built against.
+
+`create` re-applies both manifests on every run, so the next `create` against an existing cluster upgrades them: the Cloud Controller Manager Deployment rolls its single pod, the CSI controller Deployment rolls its single pod, and the `hcloud-csi-node` DaemonSet restarts one worker at a time. Volumes that are already mounted keep working through the node plugin restart, because the kernel holds the mount; an attach or a mount in progress at that moment waits for the new pod.
+
+Two behaviour changes come with these versions. From Cloud Controller Manager v1.39.1, a Service with `load-balancer.hetzner.cloud/use-private-ip: "true"` no longer keeps the leftover ExternalIP targets of Robot servers: they are removed on the first reconciliation, so a private network that cannot carry the traffic now shows up as missing targets instead of staying hidden behind the public addresses. Check that the InternalIP targets of those Robot servers are healthy in the load balancer's targets in the Hetzner Cloud console before running `create`; if they are not, the nodes stop receiving traffic through the load balancer. Clusters without Robot credentials are unaffected. From CSI driver v2.24.0, the node driver resolves the `/dev/disk/by-id` symlink and compares the device serial with the volume ID before publishing, so a stale symlink now fails the mount after retries instead of mounting, or formatting, another volume. Re-attaching the volume clears it.
+
+The Cluster Autoscaler default moves from `v1.34.3` to `v1.34.6` within the same minor, and the System Upgrade Controller from `v0.19.2` to `v0.21.1`; neither changes its configuration.
+
 ## `kube_proxy_args` Reaches Worker Nodes - Friday, November 27, 2026
 
 `kube_proxy_args` reached the masters only. It now also reaches the k3s agent on the worker nodes, where kube-proxy runs for the pods scheduled there. A cluster that does not set the key renders the same worker script as before, so the cluster autoscaler's config checksum does not change and nothing restarts.
