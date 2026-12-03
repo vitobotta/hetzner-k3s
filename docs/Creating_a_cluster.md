@@ -334,6 +334,8 @@ The `addons` section controls which components hetzner-k3s installs automaticall
 - **embedded_registry_mirror**: Enables peer-to-peer distribution of container images between nodes for faster pod startup. Disabled by default; check k3s version compatibility before enabling.
 - **gvisor**: Installs the gVisor (runsc) container runtime next to runc and creates a `gvisor` RuntimeClass, so selected pods can run under a user-space kernel. Debian and Ubuntu images only. Disabled by default, because only pods that ask for it use it. See [Sandboxed workloads with gVisor](#sandboxed-workloads-with-gvisor).
 
+The bundled Hetzner Cloud Controller Manager and CSI driver manifests support Kubernetes 1.34 and later, because upstream stopped supporting 1.33 in both. A cluster still on an older release should pin `addons.cloud_controller_manager.manifest_url` and `addons.csi_driver.manifest_url` to the URLs from the previous hetzner-k3s release. See the [upgrade notes](Important_upgrade_notes.md).
+
 ### Customizing CoreDNS
 
 CoreDNS is a component that k3s packages and re-applies on every start, so its manifest, and with it the resource limits, cannot be edited in place: the edits are reverted the next time k3s starts. hetzner-k3s therefore leaves CoreDNS to k3s unless you opt in. With `addons.coredns.enabled: true` it starts k3s with `--disable coredns` and deploys its own copy of the manifest, which it then keeps in sync on every `create`:
