@@ -19,7 +19,7 @@ class Configuration::Models::AddonsConfig::ClusterAutoscaler
   # Nil means the manifest vendored under templates/, so an upstream change cannot break a run.
   property manifest_url : String? = nil
   property local_manifest_path : String? = nil
-  property container_image_tag : String = "v1.34.3"
+  property container_image_tag : String = "v1.34.6"
 
   def initialize(@enabled : Bool = true)
   end

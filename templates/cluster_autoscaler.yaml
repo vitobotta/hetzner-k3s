@@ -1,5 +1,5 @@
 # Cluster Autoscaler on the master nodes, vendored from
-# kubernetes/autoscaler at tag cluster-autoscaler-1.34.3
+# kubernetes/autoscaler at tag cluster-autoscaler-1.34.6
 # (cluster-autoscaler/cloudprovider/hetzner/examples/cluster-autoscaler-run-on-master.yaml).
 #
 # Keeping a copy avoids tracking the upstream master branch, and the imagePullSecrets entry for

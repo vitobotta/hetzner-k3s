@@ -168,7 +168,7 @@ config_format_version: 1
 hetzner_token: <your-token>
 cluster_name: my-cluster
 kubeconfig_path: "./kubeconfig"
-k3s_version: v1.32.0+k3s1
+k3s_version: v1.34.13+k3s1
 
 networking:
   ssh:
