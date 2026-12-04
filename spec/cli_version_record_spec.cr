@@ -28,11 +28,18 @@ private def configmap(version : String?) : Util::Shell::CommandResult
 end
 
 private def missing_configmap
-  Util::Shell::CommandResult.new("", 0)
+  Util::Shell::CommandResult.new(%(Error from server (NotFound): configmaps "hetzner-k3s" not found\n), 1)
 end
 
+# What kubectl prints for an API server that does not answer: klog noise first, the cause last.
+UNREACHABLE_OUTPUT = <<-TEXT
+  E1204 10:00:00.000000   12345 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \\"https://10.255.255.1:6443/api?timeout=15s\\": dial tcp 10.255.255.1:6443: i/o timeout"
+  Unable to connect to the server: context deadline exceeded
+
+  TEXT
+
 private def unreachable
-  Util::Shell::CommandResult.new("The connection to the server 10.0.0.1:6443 was refused\nmore detail", 1)
+  Util::Shell::CommandResult.new(UNREACHABLE_OUTPUT, 1)
 end
 
 private def with_record(get : Util::Shell::CommandResult, *, kubeconfig = true, cluster_exists = true,
@@ -60,73 +67,73 @@ end
 describe Kubernetes::CliVersionRecord do
   describe "#verify" do
     it "proceeds when the cluster records the same or an older version" do
-      with_record(configmap("2.19.0")) { |record| record.verify(force: false).should be_true }
-      with_record(configmap("2.18.4")) { |record| record.verify(force: false).should be_true }
-      with_record(configmap("v2.18.4")) { |record| record.verify(force: false).should be_true }
+      with_record(configmap("2.19.0")) { |record| record.verify(skip_question: false).should be_true }
+      with_record(configmap("2.18.4")) { |record| record.verify(skip_question: false).should be_true }
+      with_record(configmap("v2.18.4")) { |record| record.verify(skip_question: false).should be_true }
     end
 
     it "stops when the cluster records a newer version, even with --force" do
       with_record(configmap("2.19.1")) do |record, kubectl|
-        record.verify(force: false).should be_false
-        record.verify(force: true).should be_false
+        record.verify(skip_question: false).should be_false
+        record.verify(skip_question: true).should be_false
         kubectl.applied.should be_empty
       end
     end
 
     it "compares versions numerically" do
-      with_record(configmap("2.10.0"), current: "2.9.0") { |record| record.verify(force: false).should be_false }
-      with_record(configmap("2.9.0"), current: "2.10.0") { |record| record.verify(force: false).should be_true }
+      with_record(configmap("2.10.0"), current: "2.9.0") { |record| record.verify(skip_question: false).should be_false }
+      with_record(configmap("2.9.0"), current: "2.10.0") { |record| record.verify(skip_question: false).should be_true }
     end
 
     it "proceeds without asking when the ConfigMap or its key does not exist yet" do
       with_record(missing_configmap) do |record, _, existence_checks|
-        record.verify(force: false).should be_true
+        record.verify(skip_question: false).should be_true
         existence_checks.should be_empty
       end
-      with_record(configmap(nil)) { |record| record.verify(force: false).should be_true }
+      with_record(configmap(nil)) { |record| record.verify(skip_question: false).should be_true }
     end
 
     it "stops on a recorded value that is not a version" do
-      with_record(configmap("latest")) { |record| record.verify(force: false).should be_false }
+      with_record(configmap("latest")) { |record| record.verify(skip_question: false).should be_false }
     end
 
-    it "reads the ConfigMap from kube-system without failing on a missing one" do
+    it "reads the ConfigMap with one raw request, which skips API discovery" do
       with_record(missing_configmap) do |record, kubectl|
-        record.verify(force: false)
-        kubectl.commands.first.should contain("kubectl get configmap hetzner-k3s -n kube-system --ignore-not-found")
+        record.verify(skip_question: false)
+        kubectl.commands.should eq(["kubectl get --raw /api/v1/namespaces/kube-system/configmaps/hetzner-k3s --request-timeout=15s"])
       end
     end
 
     context "when the cluster cannot be reached" do
       it "proceeds silently when the cluster has no masters yet" do
         with_record(unreachable, cluster_exists: false) do |record|
-          record.verify(force: false).should be_true
+          record.verify(skip_question: false).should be_true
         end
       end
 
-      it "proceeds with --force without asking" do
+      it "proceeds without asking when told to skip the question" do
         with_record(unreachable, interactive: true) do |record|
-          record.verify(force: true).should be_true
+          record.verify(skip_question: true).should be_true
         end
       end
 
       it "proceeds when the user confirms" do
-        with_record(unreachable, interactive: true, answer: "y") { |record| record.verify(force: false).should be_true }
-        with_record(unreachable, interactive: true, answer: "YES") { |record| record.verify(force: false).should be_true }
+        with_record(unreachable, interactive: true, answer: "y") { |record| record.verify(skip_question: false).should be_true }
+        with_record(unreachable, interactive: true, answer: "YES") { |record| record.verify(skip_question: false).should be_true }
       end
 
       it "stops when the user declines or just presses enter" do
-        with_record(unreachable, interactive: true, answer: "n") { |record| record.verify(force: false).should be_false }
-        with_record(unreachable, interactive: true, answer: "") { |record| record.verify(force: false).should be_false }
+        with_record(unreachable, interactive: true, answer: "n") { |record| record.verify(skip_question: false).should be_false }
+        with_record(unreachable, interactive: true, answer: "") { |record| record.verify(skip_question: false).should be_false }
       end
 
       it "stops without a terminal to ask on" do
-        with_record(unreachable, interactive: false, answer: "y") { |record| record.verify(force: false).should be_false }
+        with_record(unreachable, interactive: false, answer: "y") { |record| record.verify(skip_question: false).should be_false }
       end
 
       it "treats a missing kubeconfig as unreachable without calling kubectl" do
         with_record(missing_configmap, kubeconfig: false) do |record, kubectl|
-          record.verify(force: false).should be_false
+          record.verify(skip_question: false).should be_false
           kubectl.commands.should be_empty
         end
       end
@@ -166,6 +173,25 @@ describe Kubernetes::CliVersionRecord do
         record.record_version
         kubectl.applied.should be_empty
       end
+    end
+
+    it "does not read again after verify found the cluster unreachable" do
+      with_record(unreachable) do |record, kubectl|
+        record.verify(skip_question: true)
+        record.record_version
+        kubectl.commands.size.should eq(1)
+      end
+    end
+  end
+
+  describe ".failure_reason" do
+    it "reports the last line kubectl printed, not the retry noise before it" do
+      Kubernetes::CliVersionRecord.failure_reason(UNREACHABLE_OUTPUT).should eq("Unable to connect to the server: context deadline exceeded")
+    end
+
+    it "shortens a long line and copes with no output" do
+      Kubernetes::CliVersionRecord.failure_reason("x" * 300).should eq("#{"x" * 200}...")
+      Kubernetes::CliVersionRecord.failure_reason(" \n").should eq("no output")
     end
   end
 

@@ -885,7 +885,7 @@ Before `create` or `upgrade` changes anything, they read the ConfigMap and stop 
 
 - A cluster without the ConfigMap, created before this check existed, is accepted and gets it on the next `create` or `upgrade`.
 - A new cluster, with no master servers yet, is not checked.
-- When the cluster exists but cannot be reached (the API server is down, or there is no kubeconfig at `kubeconfig_path`), the command explains why it checks and asks whether to continue without the check. `--force` continues without asking. Without a terminal and without `--force`, the command stops.
+- When the cluster exists but cannot be reached (the API server is down, or there is no kubeconfig at `kubeconfig_path`), the command explains why it checks and asks whether to continue without the check. `--skip-version-check-if-unreachable` continues without asking, and so does `--force`. Without a terminal and without either flag, the command stops. Neither flag gets past a newer recorded version.
 
 `delete` and `run` do not read the cluster API, so they are not checked. To deliberately run an older version against a cluster, edit or delete the ConfigMap first with `kubectl -n kube-system edit configmap hetzner-k3s`.
 

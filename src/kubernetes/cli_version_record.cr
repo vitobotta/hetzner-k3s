@@ -21,6 +21,8 @@ class Kubernetes::CliVersionRecord
   TIMEOUT       = "15s"
   MAX_REASON    = 200
   MANAGED_LABEL = "app.kubernetes.io/managed-by"
+  RAW_PATH      = "/api/v1/namespaces/#{NAMESPACE}/configmaps/#{NAME}"
+  SKIP_FLAG     = "--skip-version-check-if-unreachable"
 
   # What the cluster says: the recorded version (nil when the ConfigMap or the key is missing), or
   # the reason it could not be read.
@@ -40,16 +42,21 @@ class Kubernetes::CliVersionRecord
     @cluster_exists = cluster_exists || Proc(Bool).new { cluster_has_masters? }
   end
 
-  # True when the command may go ahead. `force` only skips the question asked when the cluster
-  # cannot be reached; a newer recorded version always stops the run.
-  def verify(force : Bool) : Bool
+  # Set when verify could not reach the cluster, so a record_version on the same instance does not
+  # wait for the same timeout again.
+  @unreachable_reason : String?
+
+  # True when the command may go ahead. `skip_question` only skips the question asked when the
+  # cluster cannot be reached; a newer recorded version always stops the run.
+  def verify(skip_question : Bool) : Bool
     read = read_record
 
     unless read.reachable
       # Nothing to compare against on a cluster that does not exist yet.
       return true unless @cluster_exists.call
 
-      return continue_unverified?(read.reason, force)
+      @unreachable_reason = read.reason
+      return continue_unverified?(read.reason, skip_question)
     end
 
     if error = self.class.compatibility_error(read.version, @current_version)
@@ -63,6 +70,11 @@ class Kubernetes::CliVersionRecord
   # Writes the running version unless the cluster already records it or a newer one. Never fails
   # the run: the work itself succeeded, and the next create or upgrade writes it again.
   def record_version : Nil
+    if reason = @unreachable_reason
+      log_line "Warning: could not record hetzner-k3s #{@current_version} in the #{NAMESPACE}/#{NAME} ConfigMap (#{reason})"
+      return
+    end
+
     read = read_record
 
     unless read.reachable
@@ -134,12 +146,16 @@ class Kubernetes::CliVersionRecord
     kubeconfig = @configuration.kubeconfig_path
     return Read.new(reachable: false, reason: "no kubeconfig at #{kubeconfig}") unless File.exists?(kubeconfig)
 
-    result = @runner.call("kubectl get configmap #{NAME} -n #{NAMESPACE} --ignore-not-found --request-timeout=#{TIMEOUT} -o json")
-    return Read.new(reachable: false, reason: short(result.output)) unless result.success?
+    # A raw GET is one request bounded by the timeout. `kubectl get configmap` runs API discovery
+    # first and retries it, which takes about 75 seconds against an API server that does not answer.
+    result = @runner.call("kubectl get --raw #{RAW_PATH} --request-timeout=#{TIMEOUT}")
 
-    # --ignore-not-found prints nothing for a missing ConfigMap, which is a cluster no tracking
-    # version has touched yet.
-    return Read.new(reachable: true) if result.output.strip.empty?
+    unless result.success?
+      # A missing ConfigMap is a cluster no tracking version has touched yet.
+      return Read.new(reachable: true) if result.output.includes?("(NotFound)")
+
+      return Read.new(reachable: false, reason: short(result.output))
+    end
 
     version = JSON.parse(result.output)["data"]?.try(&.[VERSION_KEY]?).try(&.as_s?)
     Read.new(reachable: true, version: version)
@@ -147,25 +163,25 @@ class Kubernetes::CliVersionRecord
     Read.new(reachable: false, reason: "unexpected kubectl output")
   end
 
-  private def continue_unverified?(reason : String, force : Bool) : Bool
+  private def continue_unverified?(reason : String, skip_question : Bool) : Bool
     log_line "Could not read the hetzner-k3s version recorded in the cluster (#{reason})."
     log_line "hetzner-k3s records the version that last created or upgraded a cluster and refuses to run an " \
              "older version against it, because an older version may undo or break changes made by a newer one."
 
-    if force
-      log_line "Continuing without the check because --force was given."
+    if skip_question
+      log_line "Continuing without the check, as requested on the command line."
       return true
     end
 
     unless @interactive
-      log_line "No terminal to confirm, so stopping here. Re-run with --force to continue without the check."
+      log_line "No terminal to confirm, so stopping here. Re-run with #{SKIP_FLAG} to continue without the check."
       return false
     end
 
     print "Continue without checking the version? [y/N]: "
     answer = @input.gets.try(&.strip.downcase)
     confirmed = answer == "y" || answer == "yes"
-    log_line "Stopped. Make the cluster reachable, or re-run with --force to skip the check." unless confirmed
+    log_line "Stopped. Make the cluster reachable, or re-run with #{SKIP_FLAG} to skip the check." unless confirmed
     confirmed
   end
 
@@ -188,9 +204,15 @@ class Kubernetes::CliVersionRecord
     true
   end
 
-  private def short(output : String) : String
-    line = output.strip.lines.first? || "no output"
+  # kubectl prints its retries first and the actual failure (`Unable to connect to the server: ...`)
+  # last, so the last line is the one worth showing.
+  def self.failure_reason(output : String) : String
+    line = output.strip.lines.reject(&.blank?).last? || "no output"
     line.size > MAX_REASON ? "#{line[0, MAX_REASON]}..." : line
+  end
+
+  private def short(output : String) : String
+    self.class.failure_reason(output)
   end
 
   def default_log_prefix

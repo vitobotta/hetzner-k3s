@@ -21,11 +21,16 @@ class Cluster::Upgrade
     configuration.new_k3s_version
   end
 
-  def initialize(@configuration, @force : Bool = false)
+  def initialize(@configuration, @skip_version_question : Bool = false)
+  end
+
+  # One instance for the check and the write, so a cluster found unreachable is not waited on twice.
+  private getter version_record : Kubernetes::CliVersionRecord do
+    Kubernetes::CliVersionRecord.new(configuration)
   end
 
   def run
-    exit 1 unless Kubernetes::CliVersionRecord.new(configuration).verify(@force)
+    exit 1 unless version_record.verify(@skip_version_question)
 
     print "Please enter the cluster name to confirm that you want to upgrade it: "
     input = gets
@@ -38,7 +43,7 @@ class Cluster::Upgrade
     log_line "k3s version upgrade started"
     ensure_kubectl_is_installed!
 
-    Kubernetes::CliVersionRecord.new(configuration).record_version
+    version_record.record_version
 
     create_upgrade_plan_for_controlplane
     create_upgrade_plan_for_workers

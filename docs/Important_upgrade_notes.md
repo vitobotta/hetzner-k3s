@@ -4,7 +4,7 @@
 
 `create` and `upgrade` now write the running hetzner-k3s version to a `hetzner-k3s` ConfigMap in `kube-system`, and stop when it records a newer version than the one running. Existing clusters have no ConfigMap, so the first `create` or `upgrade` with this release creates it and nothing is blocked. Releases from before this change do not read it.
 
-If the cluster cannot be reached, `create` and `upgrade` now ask before continuing, and stop when there is no terminal to ask on. Pipelines that run `create` against an existing cluster whose API may be unreachable should pass `--force`, which on `create` also applies node pool reconciliation without asking when `reconcile_node_pools` is enabled.
+If the cluster cannot be reached, `create` and `upgrade` now ask before continuing, and stop when there is no terminal to ask on. That includes a pipeline that runs `create` against an existing cluster without keeping the kubeconfig between runs. Pass `--skip-version-check-if-unreachable` to continue without asking. `--force` does the same, but on `create` it also applies node pool reconciliation without asking when `reconcile_node_pools` is enabled, so prefer the dedicated flag where removals should stay behind a human.
 
 `upgrade` used to rewrite every line containing `k3s_version: `, comments included. It now rewrites only the top-level `k3s_version` key.
 
