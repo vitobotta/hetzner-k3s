@@ -877,6 +877,18 @@ Two consequences worth knowing:
 
 The `create` command can be run multiple times with the same configuration without causing issues, as the process is idempotent. If the process gets stuck or encounters errors (e.g., due to Hetzner API unavailability or timeouts), you can stop the command and rerun it with the same configuration to continue where it left off. Note that the kubeconfig will be overwritten each time you rerun the command.
 
+### Recorded hetzner-k3s version
+
+hetzner-k3s keeps the version that last created or upgraded a cluster in the `hetzner-k3s` ConfigMap in `kube-system`, under `data.version`. `create` writes it as soon as the API server answers, before any addon is applied, and `upgrade` writes it before applying the upgrade plans. It only moves forward: running an older version never lowers it.
+
+Before `create` or `upgrade` changes anything, they read the ConfigMap and stop when it records a newer version than the one running. An older release does not know what a newer one set up, so it could undo or break those changes. Install the recorded version or a newer one and run the command again.
+
+- A cluster without the ConfigMap, created before this check existed, is accepted and gets it on the next `create` or `upgrade`.
+- A new cluster, with no master servers yet, is not checked.
+- When the cluster exists but cannot be reached (the API server is down, or there is no kubeconfig at `kubeconfig_path`), the command explains why it checks and asks whether to continue without the check. `--skip-version-check-if-unreachable` continues without asking, and so does `--force`. Without a terminal and without either flag, the command stops. Neither flag gets past a newer recorded version.
+
+`delete` and `run` do not read the cluster API, so they are not checked. To deliberately run an older version against a cluster, edit or delete the ConfigMap first with `kubectl -n kube-system edit configmap hetzner-k3s`.
+
 ---
 
 ### Limitations:

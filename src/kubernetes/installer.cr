@@ -4,6 +4,7 @@ require "../hetzner/load_balancer"
 require "../util"
 require "../util/shell"
 require "../util/ssh"
+require "./cli_version_record"
 require "./control_plane/setup"
 require "./kubeconfig_manager"
 require "./local_firewall/setup"
@@ -64,6 +65,9 @@ class Kubernetes::Installer
     ensure_kubectl_is_installed!
 
     @masters, @first_master_instance = @control_plane_setup.set_up_control_plane(masters_installation_queue_channel, master_count, load_balancer)
+
+    # The first point where the API server is known to answer, and before any addon is applied.
+    Kubernetes::CliVersionRecord.new(@configuration).record_version
 
     @local_firewall_setup.deploy_to_all_nodes(first_master, @masters)
 

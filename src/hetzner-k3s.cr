@@ -7,6 +7,7 @@ require "./cluster/create"
 require "./cluster/delete"
 require "./cluster/upgrade"
 require "./cluster/run"
+require "./kubernetes/cli_version_record"
 
 module Hetzner::K3s
   class CLI < Admiral::Command
@@ -49,8 +50,14 @@ module Hetzner::K3s
         default: false
 
       define_flag force : Bool,
-        description: "Apply node pool reconciliation without asking (see reconcile_node_pools)",
+        description: "Do not ask: apply node pool reconciliation, and continue when the cluster's hetzner-k3s version cannot be checked",
         long: "force",
+        required: false,
+        default: false
+
+      define_flag skip_version_check_if_unreachable : Bool,
+        description: "Continue without asking when the cluster's hetzner-k3s version cannot be read (a newer recorded version still stops the run)",
+        long: "skip-version-check-if-unreachable",
         required: false,
         default: false
 
@@ -74,6 +81,9 @@ module Hetzner::K3s
           :create,
           skip_current_ip_validation: flags.skip_current_ip_validation
         )
+        # Before Cluster::Create.new, which already creates the network, SSH key and placement groups.
+        skip_question = flags.force || flags.skip_version_check_if_unreachable
+        exit 1 unless Kubernetes::CliVersionRecord.new(configuration).verify(skip_question)
         Cluster::Create.new(configuration: configuration, force: flags.force, dry_run: flags.dry_run).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
       end
@@ -128,6 +138,12 @@ module Hetzner::K3s
         required: false,
         default: false
 
+      define_flag skip_version_check_if_unreachable : Bool,
+        description: "Continue without asking when the cluster's hetzner-k3s version cannot be read (a newer recorded version still stops the run)",
+        long: "skip-version-check-if-unreachable",
+        required: false,
+        default: false
+
       define_flag quiet : Bool,
         description: "Suppress the sponsor message",
         long: "quiet",
@@ -137,7 +153,8 @@ module Hetzner::K3s
 
       def run
         configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, flags.new_k3s_version, flags.force, :upgrade)
-        Cluster::Upgrade.new(configuration: configuration).run
+        skip_question = flags.force || flags.skip_version_check_if_unreachable
+        Cluster::Upgrade.new(configuration: configuration, skip_version_question: skip_question).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
       end
     end

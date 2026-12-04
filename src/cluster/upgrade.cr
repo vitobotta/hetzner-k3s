@@ -1,5 +1,6 @@
 require "crinja"
 require "../configuration/loader"
+require "../kubernetes/cli_version_record"
 require "../kubernetes/util"
 require "../util"
 require "../util/shell"
@@ -20,10 +21,17 @@ class Cluster::Upgrade
     configuration.new_k3s_version
   end
 
-  def initialize(@configuration)
+  def initialize(@configuration, @skip_version_question : Bool = false)
+  end
+
+  # One instance for the check and the write, so a cluster found unreachable is not waited on twice.
+  private getter version_record : Kubernetes::CliVersionRecord do
+    Kubernetes::CliVersionRecord.new(configuration)
   end
 
   def run
+    exit 1 unless version_record.verify(@skip_version_question)
+
     print "Please enter the cluster name to confirm that you want to upgrade it: "
     input = gets
 
@@ -34,6 +42,8 @@ class Cluster::Upgrade
 
     log_line "k3s version upgrade started"
     ensure_kubectl_is_installed!
+
+    version_record.record_version
 
     create_upgrade_plan_for_controlplane
     create_upgrade_plan_for_workers
@@ -79,6 +89,13 @@ class Cluster::Upgrade
   end
 
   private def update_k3s_version_in_configuration_file
-    File.write(configuration.configuration_file_path, File.read(configuration.configuration_file_path).gsub(/k3s_version: .*/, "k3s_version: #{new_k3s_version}"))
+    path = configuration.configuration_file_path
+    File.write(path, self.class.with_k3s_version(File.read(path), new_k3s_version.to_s))
+  end
+
+  # Anchored to a top-level key: unanchored, the pattern also rewrote any other line containing
+  # `k3s_version: `, a comment or a longer key such as `new_k3s_version:` included.
+  def self.with_k3s_version(content : String, version : String) : String
+    content.gsub(/^k3s_version:[^\r\n]*/m, "k3s_version: #{version}")
   end
 end
