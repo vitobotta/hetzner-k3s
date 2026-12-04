@@ -1,5 +1,13 @@
 # Important Upgrade Notes
 
+## The Cluster Records the hetzner-k3s Version - Friday, December 4, 2026
+
+`create` and `upgrade` now write the running hetzner-k3s version to a `hetzner-k3s` ConfigMap in `kube-system`, and stop when it records a newer version than the one running. Existing clusters have no ConfigMap, so the first `create` or `upgrade` with this release creates it and nothing is blocked. Releases from before this change do not read it.
+
+If the cluster cannot be reached, `create` and `upgrade` now ask before continuing, and stop when there is no terminal to ask on. Pipelines that run `create` against an existing cluster whose API may be unreachable should pass `--force`, which on `create` also applies node pool reconciliation without asking when `reconcile_node_pools` is enabled.
+
+`upgrade` used to rewrite every line containing `k3s_version: `, comments included. It now rewrites only the top-level `k3s_version` key.
+
 ## Hetzner CCM and CSI Driver Move to Kubernetes 1.34 and Later - Friday, December 4, 2026
 
 The default manifests for the Hetzner Cloud Controller Manager (`v1.33.0` to `v1.39.3`) and the CSI driver (`v2.21.2` to `v2.24.3`) are new. Upstream dropped Kubernetes 1.33 support in the Cloud Controller Manager v1.38.0 and in the CSI driver v2.24.0, so a cluster on 1.33 or older should either pin the previous URLs (`addons.cloud_controller_manager.manifest_url` to the `v1.33.0` `ccm-networks.yaml`, `addons.csi_driver.manifest_url` to `v2.21.2`) or upgrade k3s first. The samples in the docs now use `v1.34.13+k3s1`, which is the release the Cluster Autoscaler default is built against.
