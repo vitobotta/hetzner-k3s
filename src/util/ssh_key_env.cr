@@ -96,7 +96,7 @@ module Util::SSHKeyEnv
     Dir.mkdir_p(directory, 0o700)
 
     path = File.join(directory, name)
-    File.write(path, content) unless File.exists?(path) && File.read(path) == content
+    File.write(path, content, perm: FILE_MODE) unless File.exists?(path) && File.read(path) == content
     File.chmod(path, FILE_MODE)
 
     path

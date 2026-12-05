@@ -36,12 +36,10 @@ module Util
         "HCLOUD_TOKEN" => hetzner_token,
       }
 
-      # Use a temporary file to avoid argument length limitations
-      tmp_file = File.tempname("hetzner_k3s_", ".sh")
+      # A temporary file rather than an argument, which has a length limit. Created exclusively and
+      # readable by its owner only: the commands include the manifest of the Hetzner token Secret.
+      tmp_file = File.tempfile("hetzner_k3s_", ".sh") { |file| file.print(command) }.path
       begin
-        File.write(tmp_file, command)
-        File.chmod(tmp_file, 0o755)
-
         status = nil
         begin
           status = Process.run("bash",
@@ -59,9 +57,13 @@ module Util
         result = CommandResult.new(output, status.exit_code)
 
         unless result.success?
-          error_msg = error_message.blank? ? "" : error_message
-          log_line "#{error_msg}: #{result.output}", log_prefix: log_prefix
-          exit 1 if abort_on_error
+          log_line [error_message.presence, result.output].compact.join(": "), log_prefix: log_prefix
+
+          if abort_on_error
+            # `exit` does not unwind the stack, so the `ensure` below would never run.
+            cleanup_temp_file(tmp_file)
+            exit 1
+          end
         end
 
         result
