@@ -1,9 +1,12 @@
 require "yaml"
 require "./external_node"
 require "../secret_environment"
+require "../unknown_keys"
 
 class Configuration::Models::ExternalConfig
   include YAML::Serializable
+  include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   PROVIDER_GENERIC = "generic"
   PROVIDER_ROBOT   = "robot"

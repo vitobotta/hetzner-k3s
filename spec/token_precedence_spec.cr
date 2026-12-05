@@ -80,7 +80,7 @@ private def load_notice(yaml : String) : String
   File.tempfile("token-notice", ".yaml") do |file|
     file.print(yaml)
     file.flush
-    Configuration::Loader.new(file.path, nil, false, false, output)
+    Configuration::Loader.new(file.path, nil, false, output)
   end
 
   output.to_s

@@ -47,7 +47,7 @@ module RoutingSpec
     File.tempfile("routing-spec", ".yaml") do |file|
       file.print(yaml)
       file.flush
-      yield Configuration::Loader.new(file.path, nil, false)
+      yield Configuration::Loader.new(file.path)
     end
   end
 

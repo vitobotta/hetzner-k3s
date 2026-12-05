@@ -1,9 +1,11 @@
 require "yaml"
 require "../../../util/ssh_key_env"
+require "../../unknown_keys"
 
 class Configuration::Models::NetworkingConfig::SSH
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   getter port : Int32 = 22
   getter use_agent : Bool = false

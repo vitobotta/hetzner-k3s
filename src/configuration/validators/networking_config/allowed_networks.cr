@@ -31,7 +31,7 @@ class Configuration::Validators::NetworkingConfig::AllowedNetworks
         Crest.get("https://ipinfo.io/ip", connect_timeout: IP_LOOKUP_CONNECT_TIMEOUT, read_timeout: IP_LOOKUP_READ_TIMEOUT).body
       )
     rescue ex : Crest::RequestFailed | IO::Error | Socket::Error | ArgumentError
-      errors << "Unable to determine your current IP (necessary to validate allowed networks for SSH and API): #{ex.message}. Use --skip-ip-validation to skip the check."
+      errors << "Unable to determine your current IP (necessary to validate allowed networks for SSH and API): #{ex.message}. Use --skip-current-ip-validation to skip the check."
       return
     end
 
@@ -73,8 +73,8 @@ class Configuration::Validators::NetworkingConfig::AllowedNetworks
       errors << "The sum of default firewall rules (~#{default_rule_slots}) and your custom ones (#{rules.size}) exceeds the 50-rule limit imposed by Hetzner Cloud. Please reduce the number of custom firewall rules."
     end
 
-    rules.each do |rule|
-      Configuration::Validators::NetworkingConfig::FirewallRule.new(errors, rule).validate
+    rules.each_with_index do |rule, index|
+      Configuration::Validators::NetworkingConfig::FirewallRule.new(errors, rule, index).validate
     end
   end
 end

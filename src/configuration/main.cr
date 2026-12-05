@@ -5,9 +5,12 @@ require "./models/master_node_pool"
 require "./models/worker_node_pool"
 require "./models/datastore"
 require "./models/addons"
+require "./unknown_keys"
 
 class Configuration::Main
   include YAML::Serializable
+  include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   # The value from the config file keeps its key, but HCLOUD_TOKEN wins whenever it is set and not
   # blank, which is what lets a config be committed with a placeholder. The `.env` file next to the

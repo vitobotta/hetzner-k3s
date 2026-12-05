@@ -22,6 +22,15 @@ class Configuration::Validators::AddonsConfig::ClusterAutoscaler
     }
 
     durations.each { |field, value| validate_duration(field, value) }
+    validate_local_manifest_path
+  end
+
+  # Read only once the cluster is up, so a wrong path used to fail at the very end of `create`.
+  private def validate_local_manifest_path
+    path = cluster_autoscaler.local_manifest_path
+    return if path.nil? || File.file?(path)
+
+    errors << "addons.cluster_autoscaler.local_manifest_path: there is no file at #{path}"
   end
 
   private def validate_duration(field : String, value : String?)

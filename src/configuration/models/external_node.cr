@@ -1,7 +1,10 @@
 require "yaml"
+require "../unknown_keys"
 
 class Configuration::Models::ExternalNode
   include YAML::Serializable
+  include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   property host : String
   property ip : String?

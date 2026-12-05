@@ -1,9 +1,11 @@
 require "./cni_config/cilium"
 require "./cni_config/flannel"
+require "../../unknown_keys"
 
 class Configuration::Models::NetworkingConfig::CNI
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   getter enabled : Bool = true
   getter mode : String = "flannel"

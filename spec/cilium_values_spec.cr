@@ -28,7 +28,7 @@ module CiliumValuesSpec
     File.tempfile("cilium-values-spec", ".yaml") do |file|
       file.print(config(cilium))
       file.flush
-      loader = Configuration::Loader.new(file.path, nil, false)
+      loader = Configuration::Loader.new(file.path)
       values = YAML.parse(Kubernetes::Software::Cilium.new(loader, loader.settings).rendered_helm_values_for_spec)
       return {
         values["hubble"]["enabled"].as_bool,

@@ -4,12 +4,14 @@ require "./networking_config/private_network"
 require "./networking_config/public_network"
 require "./networking_config/ssh"
 require "./networking_config/tailscale"
+require "../unknown_keys"
 
 module Configuration
   module Models
     class Networking
       include YAML::Serializable
       include YAML::Serializable::Unmapped
+      include Configuration::UnknownKeys
 
       getter cni : ::Configuration::Models::NetworkingConfig::CNI = ::Configuration::Models::NetworkingConfig::CNI.new
       getter private_network : ::Configuration::Models::NetworkingConfig::PrivateNetwork = ::Configuration::Models::NetworkingConfig::PrivateNetwork.new

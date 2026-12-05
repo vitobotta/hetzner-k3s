@@ -143,11 +143,10 @@ networking:
     enabled: true
     encryption: true  # Enable encryption for public network
     mode: cilium  # Better for large scale deployments
-
-# Larger cluster CIDR ranges
-cluster_cidr: 10.244.0.0/15  # Larger range for more pods
-service_cidr: 10.96.0.0/16   # Larger range for more services
-cluster_dns: 10.96.0.10
+  # Larger cluster CIDR ranges. These belong under `networking`: at the top level they are ignored.
+  cluster_cidr: 10.244.0.0/15  # Larger range for more pods
+  service_cidr: 10.96.0.0/16   # Larger range for more services
+  cluster_dns: 10.96.0.10
 
 datastore:
   mode: etcd  # or external for very large clusters

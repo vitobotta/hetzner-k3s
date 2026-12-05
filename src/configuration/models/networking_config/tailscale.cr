@@ -1,9 +1,11 @@
 require "yaml"
 require "../../secret_environment"
+require "../../unknown_keys"
 
 class Configuration::Models::NetworkingConfig::Tailscale
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   getter enabled : Bool = false
   getter hostname_suffix : String = ""

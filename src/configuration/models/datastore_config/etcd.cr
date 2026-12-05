@@ -1,12 +1,17 @@
 require "yaml"
 require "uri"
 require "../../secret_environment"
+require "../../unknown_keys"
 
 class Configuration::Models::DatastoreConfig::Etcd
   include YAML::Serializable
+  include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   getter snapshot_retention : Int64 = 24
-  getter snapshot_schedule_cron : String = "0.hourly"
+  # The same value as the initializer below: this one applies when the `etcd:` block is there
+  # without the key, and it used to be "0.hourly", which is not a cron expression.
+  getter snapshot_schedule_cron : String = "0 * * * *"
 
   getter s3_enabled : Bool = false
   getter s3_endpoint : String = ""
@@ -44,22 +49,17 @@ class Configuration::Models::DatastoreConfig::Etcd
     extract_hostname_from_url(endpoint)
   end
 
+  # k3s takes `host[:port]`, so the scheme of a full URL goes and its port stays: without the
+  # port, `https://minio.example.com:9000` made k3s talk to port 443.
   private def extract_hostname_from_url(url : String) : String
-    return url if url.empty?
+    return url unless url.includes?("://")
 
-    # Check if it's a full URL (contains ://)
-    if url.includes?("://")
-      begin
-        uri = URI.parse(url)
-        host = uri.host
-        # Handle cases where host might be nil (invalid URL)
-        return host || url
-      rescue
-        # If URL parsing fails, return original
-        return url
-      end
-    end
+    uri = URI.parse(url)
+    host = uri.host
+    return url unless host
 
+    uri.port ? "#{host}:#{uri.port}" : host
+  rescue URI::Error
     url
   end
 
@@ -95,21 +95,30 @@ class Configuration::Models::DatastoreConfig::Etcd
 
     if s3_configured?
       args << "--etcd-s3"
-      args << "--etcd-s3-endpoint=#{s3_endpoint_with_env_fallback}"
-      args << "--etcd-s3-region=#{s3_region_with_env_fallback}"
-      args << "--etcd-s3-bucket=#{s3_bucket_with_env_fallback}"
-      args << "--etcd-s3-access-key=#{s3_access_key_with_env_fallback}"
-      args << "--etcd-s3-secret-key=#{s3_secret_key_with_env_fallback}"
+      args << "--etcd-s3-endpoint=#{shell_word(s3_endpoint_with_env_fallback)}"
+      args << "--etcd-s3-region=#{shell_word(s3_region_with_env_fallback)}"
+      args << "--etcd-s3-bucket=#{shell_word(s3_bucket_with_env_fallback)}"
+      args << "--etcd-s3-access-key=#{shell_word(s3_access_key_with_env_fallback)}"
+      args << "--etcd-s3-secret-key=#{shell_word(s3_secret_key_with_env_fallback)}"
 
       if s3_force_path_style
         args << "--etcd-s3-bucket-lookup-type=path"
       end
 
       unless s3_folder.empty?
-        args << "--etcd-s3-folder=#{s3_folder}"
+        args << "--etcd-s3-folder=#{shell_word(s3_folder)}"
       end
     end
 
     args.join(" ")
+  end
+
+  # These land on a command line in the install script, which runs as root. A value made of
+  # ordinary characters is passed as it is, so the rendered script does not change for it; anything
+  # else (a space, `$`, `;`, `&`, a quote) is single quoted so it stays one argument.
+  private def shell_word(value : String) : String
+    return value if value.matches?(/\A[A-Za-z0-9_@%+=:,.\/-]+\z/)
+
+    "'#{value.gsub("'", "'\\''")}'"
   end
 end

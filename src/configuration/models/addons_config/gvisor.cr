@@ -1,9 +1,12 @@
+require "../../unknown_keys"
+
 module Configuration
   module Models
     module AddonsConfig
       class GVisor
         include YAML::Serializable
         include YAML::Serializable::Unmapped
+        include Configuration::UnknownKeys
 
         # The runsc build to install. The gVisor apt repository is a single rolling component, so it
         # is pinned here like the other addon versions and bumped on purpose rather than on every

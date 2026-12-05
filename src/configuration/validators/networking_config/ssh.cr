@@ -15,6 +15,7 @@ class Configuration::Validators::NetworkingConfig::SSH
   def validate
     validate_environment_keys
     validate_agent_conflict
+    validate_port
 
     return unless validate_key_paths
 
@@ -41,8 +42,18 @@ class Configuration::Validators::NetworkingConfig::SSH
     errors << "use_agent is true, so #{Util::SSHKeyEnv::PRIVATE_KEY_VAR} would be ignored. Set use_agent to false or unset #{Util::SSHKeyEnv::PRIVATE_KEY_VAR}."
   end
 
+  # The port goes into sshd's configuration and the firewall rule: out of range, the node is
+  # created and can never be reached.
+  private def validate_port
+    return if ssh.port >= 1 && ssh.port <= 65_535
+
+    errors << "networking.ssh.port must be between 1 and 65535 (given #{ssh.port})"
+  end
+
+  # With the agent the private key never leaves it and `-i` is not passed, so only the public
+  # key, which is uploaded to Hetzner, has to be a file here.
   private def validate_key_paths : Bool
-    validate_path(errors, ssh.private_key_path, "private")
+    validate_path(errors, ssh.private_key_path, "private") unless ssh.use_agent
     validate_path(errors, ssh.public_key_path, "public")
     true
   rescue ex : SshKeyEnvError
@@ -51,8 +62,10 @@ class Configuration::Validators::NetworkingConfig::SSH
   end
 
   private def validate_path(errors, path, key_type)
-    return errors << "#{key_type}_key_path does not exist" unless File.exists?(path)
-    errors << "#{key_type}_key_path is a directory, while we expect a public key file" if File.directory?(path)
+    key = "networking.ssh.#{key_type}_key_path"
+
+    return errors << "#{key}: there is no file at #{path}" unless File.exists?(path)
+    errors << "#{key}: #{path} is a directory, not a #{key_type} key file" if File.directory?(path)
   end
 
   private def validate_ssh_key_fingerprint(errors, hetzner_client, cluster_name)

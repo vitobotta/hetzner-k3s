@@ -1,8 +1,10 @@
 require "yaml"
+require "../../unknown_keys"
 
 class Configuration::Models::AddonsConfig::ClusterAutoscaler
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   # Whether the Cluster Autoscaler addon is enabled. Defaulted so a partial block works.
   getter enabled : Bool = true
