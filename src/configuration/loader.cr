@@ -73,8 +73,12 @@ class Configuration::Loader
   private property force : Bool = false
 
   def initialize(@configuration_file_path, @new_k3s_version, @force, @skip_current_ip_validation = false, @output : IO = STDOUT)
+    # Checked before the file is read, so a wrong path is reported as one rather than as a backtrace.
+    Configuration::Validators::ConfigurationFilePath.new(errors, configuration_file_path).validate
+    print_errors unless errors.empty?
+
     Configuration::SecretEnvironment.load(configuration_file_path, @output)
-    @settings = Configuration::Main.from_yaml(File.read(configuration_file_path))
+    @settings = parse_settings
 
     if notice = settings.token_precedence_notice
       @output.puts "[Configuration] #{notice}"
@@ -83,10 +87,13 @@ class Configuration::Loader
     settings.dot_env_notices.each do |notice|
       @output.puts "[Configuration] #{notice}"
     end
+  end
 
-    Configuration::Validators::ConfigurationFilePath.new(errors, configuration_file_path).validate
-
-    print_errors unless errors.empty?
+  private def parse_settings : Configuration::Main
+    Configuration::Main.from_yaml(File.read(configuration_file_path))
+  rescue ex : YAML::ParseException
+    errors << "The configuration file is not valid: #{ex.message}"
+    print_errors
   end
 
   def validate(command)

@@ -287,4 +287,12 @@ module Hetzner::K3s
   end
 end
 
-Hetzner::K3s::CLI.run
+begin
+  Hetzner::K3s::CLI.run
+rescue ex : Exception
+  # The last resort: an error nothing closer to its cause turned into a message. A stack trace
+  # helps nobody who is not debugging the tool itself, so it is shown only on request.
+  STDERR.puts "Error: #{ex.message}".colorize(:red)
+  ex.inspect_with_backtrace(STDERR) if ENV["DEBUG"]? == "true"
+  exit 1
+end

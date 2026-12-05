@@ -49,7 +49,13 @@ class Cluster::Delete
       print "Please enter the cluster name to confirm that you want to delete it: "
       input = gets.try(&.strip)
 
-      return input unless input.nil? || input.empty?
+      # End of input, as in a pipeline: asking again would print this prompt forever.
+      if input.nil?
+        puts "\nNo input to confirm the deletion with. Run delete with --force to skip this question.".colorize(:red)
+        exit 1
+      end
+
+      return input unless input.empty?
       puts "\nError: Input cannot be empty. Please enter the cluster name.".colorize(:red)
     end
   end

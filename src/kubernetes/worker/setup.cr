@@ -27,7 +27,9 @@ class Kubernetes::Worker::Setup
     # Assert that first_master is not nil (it should always be present at this point)
     first_master_instance = first_master.not_nil!
     workers = [] of Hetzner::Instance
-    workers_ready_channel = Channel(Hetzner::Instance).new
+    # Each fiber reports its outcome and frees its slot whatever happens: a worker whose setup
+    # raises would otherwise leave the receive below waiting forever.
+    outcomes = Channel(String?).new(worker_count)
     semaphore = Channel(Nil).new(10)
     mutex = Mutex.new
 
@@ -35,24 +37,39 @@ class Kubernetes::Worker::Setup
       semaphore.send(nil)
       spawn do
         worker = workers_installation_queue_channel.receive
-        mutex.synchronize { workers << worker }
 
-        pool = @settings.worker_node_pools.find do |pool|
-          worker.name.split("-")[0..-2].join("-") =~ /^#{@settings.cluster_name.to_s}-.*pool-#{pool.name.to_s}$/
+        begin
+          mutex.synchronize { workers << worker }
+          deploy_to_worker(worker, pool_of(worker), masters, first_master_instance)
+          outcomes.send(nil)
+        rescue ex : Exception
+          outcomes.send("#{worker.name}: #{ex.message}")
+        ensure
+          semaphore.receive
         end
-
-        deploy_to_worker(worker, pool, masters, first_master_instance)
-
-        semaphore.receive
-        workers_ready_channel.send(worker)
       end
     end
 
-    worker_count.times { workers_ready_channel.receive }
+    failures = Array(String).new
+    worker_count.times do
+      if failure = outcomes.receive
+        failures << failure
+      end
+    end
+
+    raise "could not set up #{failures.join("; ")}" unless failures.empty?
 
     wait_for_one_worker_to_be_ready(first_master_instance, workers.map(&.name))
 
     workers
+  end
+
+  private def pool_of(worker : Hetzner::Instance)
+    name_without_index = worker.name.split("-")[0..-2].join("-")
+
+    @settings.worker_node_pools.find do |pool|
+      name_without_index =~ /^#{Regex.escape(@settings.cluster_name)}-.*pool-#{Regex.escape(pool.name.to_s)}$/
+    end
   end
 
   private def deploy_to_worker(instance : Hetzner::Instance, pool, masters, first_master)
