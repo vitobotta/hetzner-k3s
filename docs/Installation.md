@@ -140,3 +140,13 @@ brew upgrade vitobotta/tap/hetzner_k3s
 **Binary installations:** Download and replace the binary using the same steps as the initial installation.
 
 Check the [releases page](https://github.com/vitobotta/hetzner-k3s/releases) for the latest version and changelog.
+
+### Update check
+
+`create`, `delete`, `upgrade` and `run` ask GitHub for the latest hetzner-k3s release before they read the configuration. If a newer release exists, the command prints its version and link and asks `Continue anyway with <your version>? [y/N]`. Any answer other than `y` stops the command before it has changed anything, so you can update and run it again.
+
+- Without a terminal, for example in CI, the command prints the same notice and continues.
+- If GitHub does not answer within a few seconds, or rate-limits the request, the command prints one line and continues.
+- `--skip-update-check`, or `HETZNER_K3S_SKIP_UPDATE_CHECK=true` in the environment, skips the check entirely. `--force` does not skip it.
+
+The Homebrew formula is updated shortly after each release, so for a short time Homebrew users can see the notice before `brew upgrade` offers the new version.

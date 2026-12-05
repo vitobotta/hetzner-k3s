@@ -8,6 +8,7 @@ require "./cluster/delete"
 require "./cluster/upgrade"
 require "./cluster/run"
 require "./kubernetes/cli_version_record"
+require "./update_check"
 
 module Hetzner::K3s
   class CLI < Admiral::Command
@@ -41,6 +42,12 @@ module Hetzner::K3s
         long: "config",
         short: "c",
         required: true
+
+      define_flag skip_update_check : Bool,
+        description: "Do not check GitHub for a newer hetzner-k3s release",
+        long: "skip-update-check",
+        required: false,
+        default: false
 
       define_flag quiet : Bool,
         description: "Suppress the sponsor message",
@@ -79,7 +86,8 @@ module Hetzner::K3s
           nil,
           true,
           :create,
-          skip_current_ip_validation: flags.skip_current_ip_validation
+          skip_current_ip_validation: flags.skip_current_ip_validation,
+          skip_update_check: flags.skip_update_check
         )
         # Before Cluster::Create.new, which already creates the network, SSH key and placement groups.
         skip_question = flags.force || flags.skip_version_check_if_unreachable
@@ -98,6 +106,12 @@ module Hetzner::K3s
         short: "c",
         required: true
 
+      define_flag skip_update_check : Bool,
+        description: "Do not check GitHub for a newer hetzner-k3s release",
+        long: "skip-update-check",
+        required: false,
+        default: false
+
       define_flag force : Bool,
         description: "Force deletion of the cluster without any prompts",
         long: "force",
@@ -112,7 +126,7 @@ module Hetzner::K3s
         default: false
 
       def run
-        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, flags.force, :delete)
+        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, flags.force, :delete, skip_update_check: flags.skip_update_check)
         Cluster::Delete.new(configuration: configuration, force: flags.force).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
       end
@@ -126,6 +140,12 @@ module Hetzner::K3s
         long: "config",
         short: "c",
         required: true
+
+      define_flag skip_update_check : Bool,
+        description: "Do not check GitHub for a newer hetzner-k3s release",
+        long: "skip-update-check",
+        required: false,
+        default: false
 
       define_flag new_k3s_version : String,
         description: "The new version of k3s to upgrade to",
@@ -152,7 +172,7 @@ module Hetzner::K3s
         default: false
 
       def run
-        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, flags.new_k3s_version, flags.force, :upgrade)
+        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, flags.new_k3s_version, flags.force, :upgrade, skip_update_check: flags.skip_update_check)
         skip_question = flags.force || flags.skip_version_check_if_unreachable
         Cluster::Upgrade.new(configuration: configuration, skip_version_question: skip_question).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
@@ -181,6 +201,12 @@ module Hetzner::K3s
         long: "config",
         short: "c",
         required: true
+
+      define_flag skip_update_check : Bool,
+        description: "Do not check GitHub for a newer hetzner-k3s release",
+        long: "skip-update-check",
+        required: false,
+        default: false
 
       define_flag command : String,
         description: "The command to execute on all nodes",
@@ -217,7 +243,7 @@ module Hetzner::K3s
           exit 1
         end
 
-        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, true, :run)
+        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, true, :run, skip_update_check: flags.skip_update_check)
         cluster_run = Cluster::Run.new(configuration: configuration)
 
         if command_provided
@@ -250,8 +276,10 @@ module Hetzner::K3s
       puts help
     end
 
-    def self.load_configuration(file_path, new_k3s_version = nil, force = true, action = nil, skip_current_ip_validation = false)
+    def self.load_configuration(file_path, new_k3s_version = nil, force = true, action = nil, skip_current_ip_validation = false, skip_update_check = false)
       ::Hetzner::K3s::CLI.print_banner
+      # Before the configuration is even read, so stopping here leaves nothing half done.
+      exit 1 unless ::Hetzner::K3s::UpdateCheck.new.run(skip_update_check)
       configuration = Configuration::Loader.new(file_path, new_k3s_version, force, skip_current_ip_validation)
       configuration.validate(action) if action
       configuration

@@ -39,7 +39,7 @@ datastore:
     s3_force_path_style: false # set to true for MinIO and similar
 ```
 
-The credentials can also come from the `ETCD_S3_ACCESS_KEY` and `ETCD_S3_SECRET_KEY` environment variables at the time you run `create`. In that case leave the two keys out of the file. The region, endpoint and bucket have equivalent `ETCD_S3_*` variables.
+The credentials can also come from the `ETCD_S3_ACCESS_KEY` and `ETCD_S3_SECRET_KEY` environment variables at the time you run `create`. In that case leave the two keys out of the file. The region, endpoint and bucket have equivalent `ETCD_S3_*` variables. Any of them can also go in a `.env` file next to the configuration file, which is read last; see [Secrets in a .env file](Creating_a_cluster.md#secrets-in-a-env-file).
 
 Run `create` again after changing this section. The masters pick up the new flags on the next start of k3s, which `create` only triggers when the systemd unit actually changed.
 

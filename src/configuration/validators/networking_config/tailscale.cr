@@ -34,7 +34,7 @@ class Configuration::Validators::NetworkingConfig::Tailscale
     key = tailscale.auth_key
 
     if key.empty?
-      errors << "A Tailscale auth key is required when tailscale is enabled. Set tailscale.auth_key in the configuration or the TAILSCALE_AUTH_KEY environment variable."
+      errors << "A Tailscale auth key is required when tailscale is enabled. Set tailscale.auth_key in the configuration, the TAILSCALE_AUTH_KEY environment variable, or TAILSCALE_AUTH_KEY in a .env file next to the configuration file."
     elsif !key.starts_with?("tskey-")
       errors << "tailscale.auth_key does not look like a Tailscale auth key (it should start with \"tskey-\")"
     end

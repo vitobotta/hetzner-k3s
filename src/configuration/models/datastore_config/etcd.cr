@@ -1,5 +1,6 @@
 require "yaml"
 require "uri"
+require "../../secret_environment"
 
 class Configuration::Models::DatastoreConfig::Etcd
   include YAML::Serializable
@@ -31,15 +32,15 @@ class Configuration::Models::DatastoreConfig::Etcd
   end
 
   def s3_access_key_with_env_fallback : String
-    s3_access_key.empty? ? ENV.fetch("ETCD_S3_ACCESS_KEY", "") : s3_access_key
+    Configuration::SecretEnvironment.resolve(s3_access_key, "ETCD_S3_ACCESS_KEY")
   end
 
   def s3_secret_key_with_env_fallback : String
-    s3_secret_key.empty? ? ENV.fetch("ETCD_S3_SECRET_KEY", "") : s3_secret_key
+    Configuration::SecretEnvironment.resolve(s3_secret_key, "ETCD_S3_SECRET_KEY")
   end
 
   def s3_endpoint_with_env_fallback : String
-    endpoint = s3_endpoint.empty? ? ENV.fetch("ETCD_S3_ENDPOINT", "") : s3_endpoint
+    endpoint = Configuration::SecretEnvironment.resolve(s3_endpoint, "ETCD_S3_ENDPOINT")
     extract_hostname_from_url(endpoint)
   end
 
@@ -63,11 +64,11 @@ class Configuration::Models::DatastoreConfig::Etcd
   end
 
   def s3_region_with_env_fallback : String
-    s3_region.empty? ? ENV.fetch("ETCD_S3_REGION", "") : s3_region
+    Configuration::SecretEnvironment.resolve(s3_region, "ETCD_S3_REGION")
   end
 
   def s3_bucket_with_env_fallback : String
-    s3_bucket.empty? ? ENV.fetch("ETCD_S3_BUCKET", "") : s3_bucket
+    Configuration::SecretEnvironment.resolve(s3_bucket, "ETCD_S3_BUCKET")
   end
 
   def s3_configured? : Bool

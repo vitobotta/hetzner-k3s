@@ -22,7 +22,7 @@ networking:
   tailscale:
     enabled: true
     hostname_suffix: "my-tailnet.ts.net" # your tailnet's MagicDNS domain, found in the admin console under DNS
-    # auth_key: "tskey-auth-..." # optional: defaults to the TAILSCALE_AUTH_KEY environment variable
+    # auth_key: "tskey-auth-..." # optional: defaults to TAILSCALE_AUTH_KEY from the environment or the .env file
     # version: "1.80.2"          # optional: pin the package version instead of the repository's current stable
 ```
 
@@ -32,6 +32,9 @@ The auth key can be supplied in two ways:
 |--------|-----|
 | Environment variable (recommended) | `export TAILSCALE_AUTH_KEY="tskey-auth-..."` |
 | Config file | `auth_key: "tskey-auth-..."` in the `tailscale:` block |
+| `.env` file | `TAILSCALE_AUTH_KEY=tskey-auth-...` in a `.env` file next to the configuration file, see [Secrets in a .env file](Creating_a_cluster.md#secrets-in-a-env-file) |
+
+The configuration file wins over the variable, and the variable wins over the `.env` file.
 
 ### Installation
 

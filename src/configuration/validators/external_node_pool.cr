@@ -126,7 +126,7 @@ class Configuration::Validators::ExternalNodePool
 
   private def validate_robot_config(external_config)
     if external_config.robot_user.blank? || external_config.robot_password.blank?
-      errors << "External node pool '#{pool.name}' uses external.provider: robot but Robot credentials are missing. Set external.robot_user/external.robot_password or ROBOT_USER/ROBOT_PASSWORD."
+      errors << "External node pool '#{pool.name}' uses external.provider: robot but Robot credentials are missing. Set external.robot_user/external.robot_password, or ROBOT_USER/ROBOT_PASSWORD in the environment or in a .env file next to the configuration file."
     end
 
     unless settings.addons.cloud_controller_manager.enabled?
