@@ -27,9 +27,15 @@ module Configuration::SecretEnvironment
 
   LINE_PATTERN = /\A(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*)\z/
 
+  # A quoted value, optionally followed by whitespace and a comment. Tried before the unquoted
+  # form, so `KEY="a b" # note` does not keep its quotes.
+  DOUBLE_QUOTED_PATTERN = /\A"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?\z/
+  SINGLE_QUOTED_PATTERN = /\A'([^']*)'[ \t]*(?:#.*)?\z/
+
   record Parsed, values : Hash(String, String), invalid_lines : Array(Int32)
 
   @@dot_env = {} of String => String
+  @@dot_env_path : String? = nil
 
   # The configuration value when it is set, otherwise the variable, otherwise `.env`, otherwise "".
   def self.resolve(config_value : String, name : String) : String
@@ -51,6 +57,16 @@ module Configuration::SecretEnvironment
     @@dot_env[name]?.try(&.strip).presence
   end
 
+  # The `.env` file the last load read secrets from, nil when it read none.
+  def self.dot_env_path : String?
+    @@dot_env_path
+  end
+
+  # The keys read from `.env`, sorted.
+  def self.dot_env_keys : Array(String)
+    @@dot_env.keys.sort!
+  end
+
   def self.path_for(configuration_file_path : String) : String
     File.join(File.dirname(File.expand_path(configuration_file_path)), FILE_NAME)
   end
@@ -58,7 +74,7 @@ module Configuration::SecretEnvironment
   # Replaces whatever an earlier load kept, so each configuration only ever sees its own `.env`.
   # Prints the names it read, never the values.
   def self.load(configuration_file_path : String, output : IO = STDOUT) : Nil
-    @@dot_env = {} of String => String
+    reset
     path = path_for(configuration_file_path)
     return unless File.file?(path)
 
@@ -71,8 +87,10 @@ module Configuration::SecretEnvironment
     end
 
     @@dot_env = parsed.values.select { |name, _| KEYS.includes?(name) }
-    names = @@dot_env.keys.sort!
-    output.puts "[Configuration] Read #{names.join(", ")} from #{path}" unless names.empty?
+    return if @@dot_env.empty?
+
+    @@dot_env_path = path
+    output.puts "[Configuration] Read #{dot_env_keys.join(", ")} from #{path}"
   rescue ex : IO::Error | File::Error
     output.puts "[Configuration] Could not read #{path} (#{ex.message}), continuing without it"
   end
@@ -80,16 +98,18 @@ module Configuration::SecretEnvironment
   # For specs.
   def self.values=(values : Hash(String, String))
     @@dot_env = values
+    @@dot_env_path = values.empty? ? nil : "/specs/.env"
   end
 
   def self.reset : Nil
     @@dot_env = {} of String => String
+    @@dot_env_path = nil
   end
 
   # `KEY=value` lines, with an optional `export ` prefix. Blank lines and lines starting with `#` are
   # skipped. A double or single quoted value is taken as is between the quotes (with `\"` and `\\`
-  # unescaped inside double quotes); an unquoted value ends at ` #`. A later line wins over an
-  # earlier one for the same key.
+  # unescaped inside double quotes) and may be followed by a comment; an unquoted value ends at
+  # ` #`. A later line wins over an earlier one for the same key.
   def self.parse(content : String) : Parsed
     values = {} of String => String
     invalid_lines = [] of Int32
@@ -114,12 +134,12 @@ module Configuration::SecretEnvironment
   private def self.parse_value(raw : String) : String
     value = raw.strip
 
-    if value.size >= 2 && value.starts_with?('"') && value.ends_with?('"')
-      return value[1...-1].gsub(/\\(["\\])/, "\\1")
+    if match = DOUBLE_QUOTED_PATTERN.match(value)
+      return match[1].gsub(/\\(["\\])/, "\\1")
     end
 
-    if value.size >= 2 && value.starts_with?('\'') && value.ends_with?('\'')
-      return value[1...-1]
+    if match = SINGLE_QUOTED_PATTERN.match(value)
+      return match[1]
     end
 
     value.sub(/[ \t]+#.*\z/, "").strip

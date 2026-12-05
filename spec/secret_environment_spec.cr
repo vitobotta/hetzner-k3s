@@ -32,6 +32,15 @@ ensure
   FileUtils.rm_rf(dir) if dir
 end
 
+# The routing config with its external pool switched to Robot, optionally with robot_user set there.
+private def robot_cluster_yaml(robot_user : String? = nil) : String
+  yaml = RoutingSpec.config
+  line = yaml.lines.find(&.includes?("provider: generic")).not_nil!
+  indent = line[0, line.index("provider").not_nil!]
+  extra = robot_user ? "\n#{indent}robot_user: #{robot_user}" : ""
+  yaml.sub("#{indent}provider: generic", "#{indent}provider: robot#{extra}")
+end
+
 private def robot(yaml : String = "provider: robot") : Configuration::Models::ExternalConfig
   Configuration::Models::ExternalConfig.from_yaml(yaml)
 end
@@ -59,6 +68,13 @@ describe Configuration::SecretEnvironment do
       values = Configuration::SecretEnvironment.parse("A=abc # note\nB=pass#word\n").values
       values["A"].should eq("abc")
       values["B"].should eq("pass#word")
+    end
+
+    it "drops the quotes of a quoted value followed by a comment" do
+      values = Configuration::SecretEnvironment.parse(%(A="pw with space" # robot\nB='x' # c\nC="a \\"q\\" b"\t# c\n)).values
+      values["A"].should eq("pw with space")
+      values["B"].should eq("x")
+      values["C"].should eq(%(a "q" b))
     end
 
     it "reports malformed lines by number and lets a later line win" do
@@ -180,6 +196,72 @@ describe Configuration::SecretEnvironment do
         etcd.s3_secret_key_with_env_fallback.should eq("secret-from-env")
         etcd.s3_endpoint_with_env_fallback.should eq("s3.example.com")
         etcd.s3_bucket_with_env_fallback.should eq("from-config")
+      end
+    end
+  end
+
+  describe "the notice for keys in .env that are not used" do
+    it "names the variable that wins over the token in .env" do
+      with_secret_env({"HCLOUD_TOKEN" => "token-for-other-project"}, {"HCLOUD_TOKEN" => "token-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should eq(
+          ["HCLOUD_TOKEN in /specs/.env is not used, the HCLOUD_TOKEN environment variable is set"]
+        )
+      end
+    end
+
+    it "names a placeholder token in the configuration file" do
+      with_secret_env(dot_env: {"HCLOUD_TOKEN" => "token-from-dotenv"}) do
+        settings = Configuration::Main.from_yaml(RoutingSpec.config.sub(%(hetzner_token: ""), "hetzner_token: placeholder"))
+        settings.dot_env_notices.should eq(
+          ["HCLOUD_TOKEN in /specs/.env is not used, hetzner_token in the configuration file has a value"]
+        )
+      end
+    end
+
+    it "says nothing while .env supplies the token" do
+      with_secret_env(dot_env: {"HCLOUD_TOKEN" => "token-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should be_empty
+      end
+    end
+
+    it "names the configuration key that wins over a key in .env" do
+      with_secret_env(dot_env: {"ETCD_S3_ACCESS_KEY" => "from-dotenv"}) do
+        yaml = RoutingSpec.config + "datastore:\n  etcd:\n    s3_access_key: from-config\n"
+        Configuration::Main.from_yaml(yaml).dot_env_notices.should eq(
+          ["ETCD_S3_ACCESS_KEY in /specs/.env is not used, datastore.etcd.s3_access_key in the configuration file has a value"]
+        )
+      end
+    end
+
+    it "names the variable that wins over a key in .env" do
+      with_secret_env({"TAILSCALE_AUTH_KEY" => "tskey-from-env"}, {"TAILSCALE_AUTH_KEY" => "tskey-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should eq(
+          ["TAILSCALE_AUTH_KEY in /specs/.env is not used, the TAILSCALE_AUTH_KEY environment variable is set"]
+        )
+      end
+    end
+
+    it "treats the robot credentials as shadowed only if the robot pools set them" do
+      with_secret_env(dot_env: {"ROBOT_USER" => "from-dotenv", "ROBOT_PASSWORD" => "pw-from-dotenv"}) do
+        Configuration::Main.from_yaml(robot_cluster_yaml).dot_env_notices.should be_empty
+        # No Robot pool at all: nothing in the file has a value, so nothing shadows .env.
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should be_empty
+        Configuration::Main.from_yaml(robot_cluster_yaml("from-config")).dot_env_notices.should eq(
+          ["ROBOT_USER in /specs/.env is not used, external.robot_user in the configuration file has a value"]
+        )
+      end
+    end
+
+    it "is printed by the loader without any value" do
+      with_secret_env({"HCLOUD_TOKEN" => "token-for-other-project"}) do
+        with_config_dir("HCLOUD_TOKEN=token-from-dotenv\n") do |config_path, dir|
+          output = IO::Memory.new
+          Configuration::Loader.new(config_path, nil, false, false, output)
+
+          output.to_s.should contain("[Configuration] HCLOUD_TOKEN in #{File.join(dir, ".env")} is not used, the HCLOUD_TOKEN environment variable is set")
+          output.to_s.should_not contain("token-for-other-project")
+          output.to_s.should_not contain("token-from-dotenv")
+        end
       end
     end
   end

@@ -34,6 +34,67 @@ class Configuration::Main
     "HCLOUD_TOKEN is set and differs from hetzner_token in the configuration file, using the one from HCLOUD_TOKEN"
   end
 
+  # One line for each key read from `.env` that a higher source shadows, naming the source in use.
+  # The loader prints "Read X from .env" first, and without this a token exported for another
+  # project, or a placeholder in the file, would win while that line suggests `.env` is in use.
+  # Never prints a value.
+  def dot_env_notices : Array(String)
+    path = Configuration::SecretEnvironment.dot_env_path
+    return [] of String unless path
+
+    Configuration::SecretEnvironment.dot_env_keys.compact_map do |key|
+      source = dot_env_shadowing_source(key)
+      "#{key} in #{path} is not used, #{source}" if source
+    end
+  end
+
+  private def dot_env_shadowing_source(key : String) : String?
+    variable = "the #{key} environment variable is set"
+    environment_value = Configuration::SecretEnvironment.from_environment(key)
+
+    # The token is the one secret whose variable wins over the file.
+    if key == "HCLOUD_TOKEN"
+      return variable if environment_value
+      return "hetzner_token in the configuration file has a value" unless hetzner_token_from_config.blank?
+      return nil
+    end
+
+    config_key, config_values = dot_env_config_values(key)
+    # Robot credentials can sit on several pools; the file wins only if every robot pool sets them.
+    if !config_values.empty? && config_values.none?(&.blank?)
+      return "#{config_key} in the configuration file has a value"
+    end
+
+    variable if environment_value
+  end
+
+  private def dot_env_config_values(key : String) : Tuple(String, Array(String))
+    case key
+    when "ROBOT_USER"
+      {"external.robot_user", robot_external_configs.map(&.robot_user_from_config)}
+    when "ROBOT_PASSWORD"
+      {"external.robot_password", robot_external_configs.map(&.robot_password_from_config)}
+    when "TAILSCALE_AUTH_KEY"
+      {"networking.tailscale.auth_key", [networking.tailscale.auth_key_from_config]}
+    when "ETCD_S3_ENDPOINT"
+      {"datastore.etcd.s3_endpoint", [datastore.etcd.s3_endpoint]}
+    when "ETCD_S3_REGION"
+      {"datastore.etcd.s3_region", [datastore.etcd.s3_region]}
+    when "ETCD_S3_BUCKET"
+      {"datastore.etcd.s3_bucket", [datastore.etcd.s3_bucket]}
+    when "ETCD_S3_ACCESS_KEY"
+      {"datastore.etcd.s3_access_key", [datastore.etcd.s3_access_key]}
+    when "ETCD_S3_SECRET_KEY"
+      {"datastore.etcd.s3_secret_key", [datastore.etcd.s3_secret_key]}
+    else
+      {"", [] of String}
+    end
+  end
+
+  private def robot_external_configs : Array(Configuration::Models::ExternalConfig)
+    external_robot_node_pools.compact_map(&.external)
+  end
+
   getter cluster_name : String
   getter kubeconfig_path : String
   getter k3s_version : String

@@ -260,7 +260,7 @@ hetzner-k3s also reads secrets from a file named `.env` in the same directory as
 2. The environment variable, if it is set and not blank.
 3. The `.env` file.
 
-`HCLOUD_TOKEN` is the one exception to the first two steps: as described above, the variable wins over `hetzner_token`. The `.env` file still comes last for the token too, so it is only used if neither of the other two has one.
+`HCLOUD_TOKEN` is the one exception to the first two steps: as described above, the variable wins over `hetzner_token`. The `.env` file still comes last for the token too, so it is only used if neither of the other two has one. A placeholder in `hetzner_token` counts as a value, so leave the key empty (`hetzner_token: ""`) to take the token from `.env`.
 
 The file can hold these keys. Any other key in it is ignored, so a `.env` shared with other tools is fine.
 
@@ -278,9 +278,9 @@ ROBOT_USER=your-robot-webservice-user
 ROBOT_PASSWORD="a password with spaces"
 ```
 
-Write one `KEY=value` per line, optionally with `export ` in front. Lines starting with `#` are comments. Put a value in quotes if it contains spaces or ` #`, since an unquoted value ends at ` #`.
+Write one `KEY=value` per line, optionally with `export ` in front. Lines starting with `#` are comments. Put a value in quotes if it contains spaces or ` #`, since an unquoted value ends at ` #`. A comment can follow the closing quote.
 
-The values stay inside hetzner-k3s and are never exported to the environment. Each command prints the names of the keys it read from the file, never the values, and prints a warning if other users on the machine can read the file. Keep the file out of version control and readable only by you:
+The values stay inside hetzner-k3s and are never exported to the environment. Each command prints the names of the keys it read from the file, never the values, and prints a warning if other users on the machine can read the file. A key in the file that loses to the configuration file or to an exported variable gets one more line naming the source in use, for example `HCLOUD_TOKEN in /path/to/.env is not used, the HCLOUD_TOKEN environment variable is set`, so a token still exported for another project does not go unnoticed. Keep the file out of version control and readable only by you:
 
 ```bash
 echo ".env" >> .gitignore

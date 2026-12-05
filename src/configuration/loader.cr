@@ -80,6 +80,10 @@ class Configuration::Loader
       @output.puts "[Configuration] #{notice}"
     end
 
+    settings.dot_env_notices.each do |notice|
+      @output.puts "[Configuration] #{notice}"
+    end
+
     Configuration::Validators::ConfigurationFilePath.new(errors, configuration_file_path).validate
 
     print_errors unless errors.empty?
