@@ -63,7 +63,7 @@ describe "the Hetzner token" do
     with_env_token("from-environment") do
       RoutingSpec.with_loader(token_yaml(nil)) do |loader|
         loader.settings.hetzner_token.should eq("from-environment")
-        loader.errors.should_not contain("Hetzner API token is missing, please set it in the configuration file or in the environment variable HCLOUD_TOKEN")
+        loader.errors.should_not contain("Hetzner API token is missing, please set it in the configuration file, in the environment variable HCLOUD_TOKEN, or in a .env file next to the configuration file")
       end
     end
   end

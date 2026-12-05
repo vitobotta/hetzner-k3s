@@ -43,7 +43,7 @@ class Configuration::Loader
 
   getter hetzner_client : Hetzner::Client do
     if settings.hetzner_token.blank?
-      errors << "Hetzner API token is missing, please set it in the configuration file or in the environment variable HCLOUD_TOKEN"
+      errors << "Hetzner API token is missing, please set it in the configuration file, in the environment variable HCLOUD_TOKEN, or in a .env file next to the configuration file"
       print_errors
     end
 
@@ -73,6 +73,7 @@ class Configuration::Loader
   private property force : Bool = false
 
   def initialize(@configuration_file_path, @new_k3s_version, @force, @skip_current_ip_validation = false, @output : IO = STDOUT)
+    Configuration::SecretEnvironment.load(configuration_file_path, @output)
     @settings = Configuration::Main.from_yaml(File.read(configuration_file_path))
 
     if notice = settings.token_precedence_notice

@@ -1,5 +1,6 @@
 require "yaml"
 require "./external_node"
+require "../secret_environment"
 
 class Configuration::Models::ExternalConfig
   include YAML::Serializable
@@ -8,11 +9,22 @@ class Configuration::Models::ExternalConfig
   PROVIDER_ROBOT   = "robot"
 
   property provider : String = PROVIDER_GENERIC
-  property robot_user : String = ENV.fetch("ROBOT_USER", "")
-  property robot_password : String = ENV.fetch("ROBOT_PASSWORD", "")
+  # Resolved at call time: the config file, then ROBOT_USER / ROBOT_PASSWORD, then `.env`.
+  @[YAML::Field(key: "robot_user")]
+  property robot_user_from_config : String = ""
+  @[YAML::Field(key: "robot_password")]
+  property robot_password_from_config : String = ""
   property nodes : Array(Configuration::Models::ExternalNode) = [] of Configuration::Models::ExternalNode
 
   def initialize
+  end
+
+  def robot_user : String
+    Configuration::SecretEnvironment.resolve(robot_user_from_config, "ROBOT_USER")
+  end
+
+  def robot_password : String
+    Configuration::SecretEnvironment.resolve(robot_password_from_config, "ROBOT_PASSWORD")
   end
 
   def generic? : Bool

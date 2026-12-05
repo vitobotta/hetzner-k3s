@@ -1,5 +1,6 @@
 require "yaml"
 
+require "./secret_environment"
 require "./models/master_node_pool"
 require "./models/worker_node_pool"
 require "./models/datastore"
@@ -9,15 +10,17 @@ class Configuration::Main
   include YAML::Serializable
 
   # The value from the config file keeps its key, but HCLOUD_TOKEN wins whenever it is set and not
-  # blank, which is what lets a config be committed with a placeholder.
+  # blank, which is what lets a config be committed with a placeholder. The `.env` file next to the
+  # config comes last, as for every other secret.
   @[YAML::Field(key: "hetzner_token")]
   property hetzner_token_from_config : String = ""
 
   def hetzner_token : String
-    environment_token = ENV["HCLOUD_TOKEN"]?.try(&.strip)
-    return environment_token if environment_token && !environment_token.empty?
+    environment_token = Configuration::SecretEnvironment.from_environment("HCLOUD_TOKEN")
+    return environment_token if environment_token
+    return hetzner_token_from_config unless hetzner_token_from_config.blank?
 
-    hetzner_token_from_config
+    Configuration::SecretEnvironment.from_dot_env("HCLOUD_TOKEN") || hetzner_token_from_config
   end
 
   # The variable silently outranks a token in the file, and someone who exported it for another

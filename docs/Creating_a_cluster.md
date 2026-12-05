@@ -27,7 +27,7 @@ networking:
   # tailscale: # optional: private admin access to nodes and the Kubernetes API via a Tailscale tailnet, see https://github.com/vitobotta/hetzner-k3s/blob/main/docs/Tailscale_integration.md
   #   enabled: false
   #   hostname_suffix: "my-tailnet.ts.net" # required when enabled
-  #   auth_key: "tskey-auth-..." # optional: defaults to the TAILSCALE_AUTH_KEY environment variable
+  #   auth_key: "tskey-auth-..." # optional: defaults to TAILSCALE_AUTH_KEY from the environment or the .env file
   #   version: "1.80.2" # optional: pin the Tailscale package version installed on each node
   allowed_networks:
     ssh:
@@ -113,11 +113,11 @@ datastore:
 #
 #    # S3 snapshot configuration (optional)
 #    s3_enabled: false
-#    s3_endpoint: "" # Can also be set with ETCD_S3_ENDPOINT environment variable
-#    s3_region: "" # Can also be set with ETCD_S3_REGION environment variable
-#    s3_bucket: "" # Can also be set with ETCD_S3_BUCKET environment variable
-#    s3_access_key: "" # Can also be set with ETCD_S3_ACCESS_KEY environment variable
-#    s3_secret_key: "" # Can also be set with ETCD_S3_SECRET_KEY environment variable
+#    s3_endpoint: "" # Can also be set with ETCD_S3_ENDPOINT in the environment or the .env file
+#    s3_region: "" # Can also be set with ETCD_S3_REGION in the environment or the .env file
+#    s3_bucket: "" # Can also be set with ETCD_S3_BUCKET in the environment or the .env file
+#    s3_access_key: "" # Can also be set with ETCD_S3_ACCESS_KEY in the environment or the .env file
+#    s3_secret_key: "" # Can also be set with ETCD_S3_SECRET_KEY in the environment or the .env file
 #    s3_folder: ""
 #    s3_force_path_style: false
 
@@ -251,6 +251,41 @@ k3s_upgrade_concurrency: 1 # how many nodes to upgrade at the same time; increas
 Most settings are straightforward and easy to understand. `kubelet_args` and `kube_proxy_args` reach the worker nodes as well as the masters. `kube_proxy_args` is skipped when kube-proxy does not run, so it has no effect with Cilium or with `flannel.disable_kube_proxy: true`. External nodes that hetzner-k3s has already initialized are left alone on `create`, so adding the key to a cluster with such a node needs the node re-initialized or the flags passed by hand. See the [upgrade notes](Important_upgrade_notes.md). To see a list of available k3s releases, you can run the command `hetzner-k3s releases`.
 
 If you prefer not to include the Hetzner token directly in the config file—perhaps for use with CI or to safely commit the config to a repository—you can use the `HCLOUD_TOKEN` environment variable instead. This variable takes precedence over the config file: while it is set and not blank, whatever `hetzner_token` contains is ignored, so a placeholder in a committed config is fine. An empty or whitespace-only value counts as unset. If both hold a token and the two differ, `create` prints one line saying that the variable is the one in use, so a token exported for another project does not go unnoticed.
+
+### Secrets in a `.env` file
+
+hetzner-k3s also reads secrets from a file named `.env` in the same directory as the configuration file. Each secret is looked up on its own, in this order:
+
+1. The value in the configuration file.
+2. The environment variable, if it is set and not blank.
+3. The `.env` file.
+
+`HCLOUD_TOKEN` is the one exception to the first two steps: as described above, the variable wins over `hetzner_token`. The `.env` file still comes last for the token too, so it is only used if neither of the other two has one.
+
+The file can hold these keys. Any other key in it is ignored, so a `.env` shared with other tools is fine.
+
+| Key | Stands in for |
+|-----|---------------|
+| `HCLOUD_TOKEN` | `hetzner_token` |
+| `ROBOT_USER`, `ROBOT_PASSWORD` | `external.robot_user`, `external.robot_password` |
+| `TAILSCALE_AUTH_KEY` | `networking.tailscale.auth_key` |
+| `ETCD_S3_ENDPOINT`, `ETCD_S3_REGION`, `ETCD_S3_BUCKET`, `ETCD_S3_ACCESS_KEY`, `ETCD_S3_SECRET_KEY` | the matching `s3_*` keys under `datastore.etcd` |
+
+```bash
+# .env, in the same directory as cluster.yaml
+HCLOUD_TOKEN=your-hetzner-token
+ROBOT_USER=your-robot-webservice-user
+ROBOT_PASSWORD="a password with spaces"
+```
+
+Write one `KEY=value` per line, optionally with `export ` in front. Lines starting with `#` are comments. Put a value in quotes if it contains spaces or ` #`, since an unquoted value ends at ` #`.
+
+The values stay inside hetzner-k3s and are never exported to the environment. Each command prints the names of the keys it read from the file, never the values, and prints a warning if other users on the machine can read the file. Keep the file out of version control and readable only by you:
+
+```bash
+echo ".env" >> .gitignore
+chmod 600 .env
+```
 
 ### Skipping the Hetzner Cloud firewall
 
@@ -695,7 +730,7 @@ worker_node_pools:
         index: 2
 ```
 
-If `robot_user` and `robot_password` are omitted, hetzner-k3s reads them from `ROBOT_USER` and `ROBOT_PASSWORD`.
+If `robot_user` and `robot_password` are omitted, hetzner-k3s reads them from `ROBOT_USER` and `ROBOT_PASSWORD` in the environment, and then from the [`.env` file](#secrets-in-a-env-file) next to the configuration file.
 
 Robot credentials are Robot Webservice credentials, created in the Robot UI under **Settings** -> **Web service and app settings**.
 
