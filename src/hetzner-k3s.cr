@@ -12,7 +12,7 @@ require "./update_check"
 
 module Hetzner::K3s
   class CLI < Admiral::Command
-    VERSION               = "2.20.0"
+    VERSION               = "2.21.0"
     CONFIG_FORMAT_VERSION = "1"
 
     def self.print_banner

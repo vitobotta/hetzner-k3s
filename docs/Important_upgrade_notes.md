@@ -1,5 +1,15 @@
 # Important Upgrade Notes
 
+## Update Check, Secrets in `.env` and CSI Driver v2.25.0 - Saturday, December 5, 2026
+
+`create`, `delete`, `upgrade` and `run` now ask GitHub for the latest hetzner-k3s release before they read the configuration. In a terminal, an older version gets a `[y/N]` question, and pressing Enter stops the command before anything has changed. Without a terminal, for example in CI, the command prints the notice and continues, so pipelines need no change. If GitHub does not answer within a few seconds, the command prints one line and continues. Pass `--skip-update-check`, or set `HETZNER_K3S_SKIP_UPDATE_CHECK=true`, to skip the request entirely. `--force` does not skip it.
+
+Secrets can now also come from a `.env` file in the same directory as the configuration file, read after the configuration file and the environment variables. A configuration without a `.env` next to it resolves every secret to the same value as before, with one difference: an explicit blank key in the file (`robot_user: ""`, `robot_password: ""`, `tailscale.auth_key: ""`) used to win over `ROBOT_USER`, `ROBOT_PASSWORD` and `TAILSCALE_AUTH_KEY` and then fail validation, and now falls through to the variable. `HCLOUD_TOKEN` keeps its order: the variable, then `hetzner_token`, then `.env`. Any key read from `.env` that one of the other sources overrides gets one line naming the source in use.
+
+The default CSI driver manifest moves from `v2.24.3` to `v2.25.0`, which differs only in the image. The next `create` rolls the CSI controller pod and restarts the `hcloud-csi-node` DaemonSet one node at a time. The one new feature, disabling the dm-crypt workqueues for encrypted volumes, is opt-in through two new keys in the encryption secret, so existing encrypted volumes are opened exactly as before.
+
+No configuration change is required.
+
 ## The Cluster Records the hetzner-k3s Version - Friday, December 4, 2026
 
 `create` and `upgrade` now write the running hetzner-k3s version to a `hetzner-k3s` ConfigMap in `kube-system`, and stop when it records a newer version than the one running. Existing clusters have no ConfigMap, so the first `create` or `upgrade` with this release creates it and nothing is blocked. Releases from before this change do not read it.
