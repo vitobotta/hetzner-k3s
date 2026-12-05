@@ -24,6 +24,13 @@ module Configuration
       getter cluster_dns : String = "10.43.0.10"
       getter cluster_domain : String?
 
+      # Whether the nodes filter their own traffic. The local firewall is only ever installed
+      # without a private network, whatever `use_local_firewall` says, so this, and not the
+      # setting, is what decides that the Hetzner firewall can be left out.
+      def local_firewall_in_effect? : Bool
+        !private_network.enabled && public_network.use_local_firewall
+      end
+
       def node_port_range_iptables : String
         node_port_range.includes?("-") ? node_port_range.gsub("-", ":") : node_port_range
       end

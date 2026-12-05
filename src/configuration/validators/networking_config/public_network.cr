@@ -24,7 +24,7 @@ class Configuration::Validators::NetworkingConfig::PublicNetwork
   end
 
   private def validate_hetzner_ips_query_server_url
-    return unless !settings.networking.private_network.enabled && settings.networking.public_network.use_local_firewall && public_network.hetzner_ips_query_server_url.nil?
+    return unless settings.networking.local_firewall_in_effect? && public_network.hetzner_ips_query_server_url.nil?
 
     errors << "hetzner_ips_query_server_url must be set when private network is disabled and the local firewall is used"
   end

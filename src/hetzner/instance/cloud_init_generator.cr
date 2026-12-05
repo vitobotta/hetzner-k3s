@@ -105,7 +105,7 @@ class Hetzner::Instance::CloudInitGenerator
   end
 
   private def firewall_files
-    return "" if @settings.networking.private_network.enabled || !@settings.networking.public_network.use_local_firewall
+    return "" unless @settings.networking.local_firewall_in_effect?
 
     <<-YAML
     - content: #{ips_token_content}
@@ -252,7 +252,7 @@ class Hetzner::Instance::CloudInitGenerator
     commands << "/etc/configure_ssh.sh"
     commands << "echo \"nameserver 8.8.8.8\" > /etc/k8s-resolv.conf"
 
-    if !@settings.networking.private_network.enabled && @settings.networking.public_network.use_local_firewall
+    if @settings.networking.local_firewall_in_effect?
       commands << "/usr/local/bin/firewall.sh setup"
       commands << "systemctl daemon-reload && systemctl enable --now firewall.service"
     end

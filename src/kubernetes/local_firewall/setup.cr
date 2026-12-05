@@ -80,7 +80,7 @@ class Kubernetes::LocalFirewall::Setup
   end
 
   private def local_firewall_enabled? : Bool
-    !settings.networking.private_network.enabled && settings.networking.public_network.use_local_firewall
+    settings.networking.local_firewall_in_effect?
   end
 
   private def deploy_firewall_files_with_ssh(instance : Hetzner::Instance, ssh : ::Util::SSH, port : Int32, use_ssh_agent : Bool, use_sudo : Bool = false) : Nil

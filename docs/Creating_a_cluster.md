@@ -302,7 +302,7 @@ networking:
     use_hetzner_firewall: false
 ```
 
-With both settings off the nodes have no filtering at all, so anything reachable on a public address is open. Combine it with `use_local_firewall: true` if you want filtering without consuming the Hetzner quota. `delete` removes a firewall if one still exists.
+With both settings off the nodes have no filtering at all, so anything reachable on a public address is open. Combine it with `use_local_firewall: true` if you want filtering without consuming the Hetzner quota, which works only without a private network: the local firewall is never installed when `private_network.enabled` is true, whatever `use_local_firewall` says. In that case the Hetzner firewall is the only one the tool offers, `create` says so, and it creates the Hetzner firewall unless `use_hetzner_firewall` is false. `delete` removes a firewall if one still exists.
 
 ### IPv6 instead of a public IPv4
 

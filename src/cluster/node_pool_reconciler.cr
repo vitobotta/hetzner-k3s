@@ -94,7 +94,19 @@ class Cluster::NodePoolReconciler
         node_without_server?(name)
     end
 
-    candidates.sort
+    masters, removable = candidates.partition { |name| master_name?(name) }
+    masters.sort.each do |name|
+      log_line "#{name} is a master the configuration no longer renders. Masters are never removed here: taking one out of an etcd cluster is not a drain and a delete."
+    end
+
+    removable.sort
+  end
+
+  # A master is recognised by what it is, not by still being in the configuration: lowering
+  # `masters_pool.instance_count`, or changing the instance type with it in the name, drops
+  # masters from the expected names, and draining and deleting two of three loses etcd quorum.
+  private def master_name?(name : String) : Bool
+    name.matches?(/\A#{Regex.escape(settings.cluster_name)}(-[a-z\d]+)?-master\d+\z/)
   end
 
   # A node object can outlive its server, and an autoscaled one takes its pool name as a prefix.

@@ -194,6 +194,19 @@ describe "node pool reconciliation" do
     end
   end
 
+  it "leaves alone a master the configuration no longer renders" do
+    with_reconciler(reconciler_config) do |probe|
+      masters = ["routing-test-master2", "routing-test-master3", "routing-test-cpx22-master1"]
+      probe.client.servers = [masters.map { |name| {name, false} } + [{"routing-test-pool-master1-worker1", false}]]
+      probe.ssh.nodes = masters + ["routing-test-pool-master1-worker1"]
+
+      probe.run(["routing-test-master1"]).should be_true
+
+      probe.ssh.calls.select(&.starts_with?("kubectl drain")).map(&.split[2]).should eq(["routing-test-pool-master1-worker1"])
+      probe.client.deleted_ids.size.should eq(1)
+    end
+  end
+
   it "reads every page of the listing" do
     with_reconciler(reconciler_config) do |probe|
       probe.client.servers = [[{"routing-test-worker1", false}], [{"routing-test-gone", false}]]

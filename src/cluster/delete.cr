@@ -89,7 +89,7 @@ class Cluster::Delete
     abort_on_failed_instances(delete_instances)
     delete_placement_groups
     delete_network if settings.networking.private_network.enabled
-    delete_firewall if settings.networking.private_network.enabled || !settings.networking.public_network.use_local_firewall
+    delete_firewall unless settings.networking.local_firewall_in_effect?
     delete_ssh_key
     warn_about_tailscale_cleanup
   end
