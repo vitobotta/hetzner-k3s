@@ -22,7 +22,7 @@ Key commands:
 - `crystal build src/hetzner-k3s.cr`: build debug binary
 - `crystal build src/hetzner-k3s.cr --release`: build release binary
 - `crystal build src/hetzner-k3s.cr --release --static`: static Linux build, the form CI ships
-- `crystal spec`: offline spec suite (46 examples, about 0.1 s)
+- `crystal spec`: offline spec suite (47 spec files, 544 examples, about 5 s)
 - `crystal tool format --check <files>`: formatting check on the files you touched only
 - `mkdocs build --strict`: build the docs site
 
@@ -32,9 +32,9 @@ Entry point: `src/hetzner-k3s.cr`, an Admiral-based CLI with subcommands `create
 `delete`, `upgrade`, `releases` and `run`. `CLI::VERSION` and
 `CLI::CONFIG_FORMAT_VERSION` are defined in the same file.
 
-151 Crystal files, about 9,200 lines, under `src/`:
+176 Crystal files, about 13,000 lines, under `src/`:
 - `hetzner/`: Hetzner Cloud API client, one subdirectory per resource (`firewall`, `instance`, `load_balancer`, `network`, `placement_group`, `ssh_key`) with `create`, `delete` and `find`, plus the list endpoints and `robot/` for dedicated servers
-- `configuration/`: YAML config models in `models/` and one validator per field or combination in `validators/`. `loader.cr` rejects any `config_format_version` other than `CLI::CONFIG_FORMAT_VERSION` (`loader.cr:131`), so a breaking config shape change needs a version bump plus a note in `docs/Important_upgrade_notes.md`
+- `configuration/`: YAML config models in `models/` and one validator per field or combination in `validators/`. `loader.cr` rejects any `config_format_version` other than `CLI::CONFIG_FORMAT_VERSION` (`loader.cr#check_config_format_version`), so a breaking config shape change needs a version bump plus a note in `docs/Important_upgrade_notes.md`
 - `cluster/`: high-level operations (`create`, `delete`, `upgrade`, `run`) and the per-resource managers (firewall, network, load balancer, placement group), plus `instance_builder`, `node_detection` and `external_node_validator`
 - `kubernetes/`: `control_plane/setup`, `worker/setup`, `worker/external_setup`, `local_firewall/setup`, the script generators in `script/` (`master_generator`, `worker_generator`, `labels_and_taints_generator`), the addon installers in `software/` (including the pinned CCM, CSI, SUC and cluster-autoscaler versions), typed pod and deployment manifests in `resources/`, and `kubeconfig_manager`
 - `k3s.cr`: k3s release fetching and token management
@@ -56,32 +56,48 @@ docker compose run --rm --no-deps -T hetzner-k3s crystal spec
 
 `spec/routing_spec_helper.cr` runs the generated shell with stubbed `curl`, `ip`,
 `ssh`, `systemctl` and `journalctl`, and writes to a temporary directory. No API
-token, no network, no cluster: two spec files, 46 examples, about 0.1 s.
+token, no network, no cluster: 47 spec files, 544 examples, about 5 s. `spec/docs_configuration_spec.cr`
+reads the YAML samples in `docs/` and `README.md` with the real models, so a
+sample with a setting in the wrong place fails the suite.
 
 `e2e-tests/` creates and deletes real Hetzner clusters, and `run-all-tests.sh`
 loops a distro and SSH-port matrix against them. It needs a real token, takes a
 long time, and is never the right way to verify a change.
 
-CI does not run the specs. `.github/workflows/ci.yaml` only builds four binaries
-(macOS amd64 and arm64, Linux amd64 and arm64), so a green check says nothing
-about tests: run `crystal spec` yourself and report the example count.
+`.github/workflows/ci.yaml` runs the suite in its `spec` job, on Crystal 1.20.2,
+next to the four binary builds (macOS amd64 and arm64, Linux amd64 and arm64).
+`release.yml` calls that workflow, so a failing spec stops a release too. Still
+run `crystal spec` yourself and report the example count: the container compiles
+with 1.14.0, and CI is the only place the two versions are both exercised.
+
+To run the suite on the CI version before pushing, from a copy of the tree so
+that the container's `lib/` is left alone:
+
+```bash
+git archive HEAD | tar -x -C /tmp/hk3s-1202
+docker run --rm -v /tmp/hk3s-1202:/src -w /src crystallang/crystal:1.20.2 \
+  sh -c 'shards install && crystal spec'
+```
 
 ## Docs
 
 User documentation lives in `docs/*.md` and is published to
 https://vitobotta.github.io/hetzner-k3s/ by `.github/workflows/publish-docs.yml`
 on any push to `main` that touches `docs/**` or `mkdocs.yml`, via
-`mkdocs gh-deploy`. `mkdocs build --strict` works in the container and catches
-bad nav entries and links in about 0.3 s.
+`mkdocs gh-deploy --strict`. `mkdocs build --strict` works in the container and
+catches bad nav entries and links in about 0.3 s; `docs-check.yml` runs it on
+pull requests that touch the docs.
 
 `README.md` duplicates parts of `docs/` (install URLs, the sample monthly costs
 table), so a user-facing change usually has to land in both.
 
 ## Release
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`, which calls `ci.yaml`,
-verifies the four binaries exist, uploads them, and creates the GitHub release
-itself with a `WIP` body. Never create a release by hand.
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which stops unless the
+tag matches `VERSION`, calls `ci.yaml` (specs and builds), verifies the four
+binaries exist, uploads them with `hetzner-k3s-checksums.txt` (SHA-256), and
+creates the GitHub release itself with a `WIP` body. Never create a release by
+hand.
 
 The version lives in three places and all of them must move together:
 - `VERSION` in `src/hetzner-k3s.cr`

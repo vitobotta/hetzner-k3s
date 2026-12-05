@@ -1,0 +1,27 @@
+name: Docs check
+
+# Builds the docs site on pull requests, so that a broken link or navigation entry is found
+# before it is merged and published.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/docs-check.yml"
+      - "docs/**/*"
+      - "mkdocs.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: 3.x
+
+      - run: pip install mkdocs-material
+
+      - run: mkdocs build --strict
