@@ -52,17 +52,15 @@ class Cluster::PlacementGroupManager
     result
   end
 
+  # Every page of the listing, and a listing that fails raises: a group left behind keeps
+  # counting against the 50 per project.
   def delete
-    success, response = hetzner_client.get("/placement_groups", {:label_selector => "cluster=#{settings.cluster_name}"})
-
-    return unless success
-
-    placement_groups = Hetzner::PlacementGroupsList.from_json(response).placement_groups
+    placement_groups = hetzner_client.get_all("/placement_groups", "placement_groups", {:label_selector => "cluster=#{settings.cluster_name}"})
 
     placement_groups.each do |placement_group|
       Hetzner::PlacementGroup::Delete.new(
         hetzner_client: hetzner_client,
-        placement_group_name: placement_group.name
+        placement_group_name: placement_group["name"].as_s
       ).run
     end
   end

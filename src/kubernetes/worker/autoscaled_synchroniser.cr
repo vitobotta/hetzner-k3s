@@ -121,14 +121,13 @@ class Kubernetes::Worker::AutoscaledSynchroniser
   # Autoscaler-created servers carry their node group as a label, which makes them findable without
   # parsing generated instance names.
   private def find_instances(pool : Configuration::Models::WorkerNodePool) : Array(Hetzner::Instance)
-    success, response = hetzner_client.get("/servers", {:label_selector => "hcloud/node-group=#{node_group_name(pool)}"})
-    return [] of Hetzner::Instance unless success
+    servers = hetzner_client.get_all("/servers", "servers", {:label_selector => "hcloud/node-group=#{node_group_name(pool)}"})
 
-    Hetzner::InstancesList.from_json(response).servers.reject { |instance| instance.status == "deleting" }
+    servers.map { |server| Hetzner::Instance.from_json(server.to_json) }.reject { |instance| instance.status == "deleting" }
   end
 
   private def node_group_name(pool) : String
-    pool.include_cluster_name_as_prefix ? "#{settings.cluster_name}-#{pool.name}" : pool.name.to_s
+    settings.autoscaler_node_group_name(pool)
   end
 
   private def default_log_prefix

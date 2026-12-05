@@ -19,6 +19,7 @@ class Hetzner::Instance::Delete
     instance = instance_finder.run
 
     return handle_missing_instance unless instance
+    return handle_foreign_instance unless instance.belongs_to?(settings.cluster_name, settings.autoscaler_node_group_names)
 
     log_line "Deleting instance #{instance_name}..."
     delete_instance(instance.id)
@@ -29,6 +30,13 @@ class Hetzner::Instance::Delete
 
   private def handle_missing_instance
     log_line "Instance #{instance_name} does not exist, skipping delete"
+    instance_name
+  end
+
+  # The name came from the configuration or from a Kubernetes node, and names are not unique to
+  # a cluster: this server is somebody else's.
+  private def handle_foreign_instance
+    log_line "Instance #{instance_name} is not labelled as part of the #{settings.cluster_name} cluster, leaving it alone"
     instance_name
   end
 

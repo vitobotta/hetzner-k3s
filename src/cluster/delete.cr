@@ -29,19 +29,33 @@ class Cluster::Delete
     super(@configuration)
   end
 
+  # `--force` skips both the protection setting and the question, as it always has: it is for a
+  # pipeline tearing a cluster down, where nobody can answer. The kubeconfig goes either way.
   def run
-    return delete_resources if force
+    confirm_deletion unless force
 
-    input = get_cluster_name_input
-    validate_cluster_name(input)
+    delete_resources
+    remove_kubeconfig
 
+    log_line "Cluster #{settings.cluster_name} deleted"
+  end
+
+  # The protection is checked first: there is no point in typing the name of a cluster that
+  # cannot be deleted anyway.
+  private def confirm_deletion
     if settings.protect_against_deletion
       puts "\nWARNING: Cluster cannot be deleted. If you are sure about this, disable the protection by setting `protect_against_deletion` to `false` in the config file. Aborting deletion.".colorize(:red)
       exit 1
     end
 
-    delete_resources
-    File.delete(settings.kubeconfig_path) if File.exists?(settings.kubeconfig_path)
+    validate_cluster_name(get_cluster_name_input)
+  end
+
+  # The expanded path, so `~/.kube/config-x` is found, and after a forced delete as well: a
+  # kubeconfig for an API that is gone makes the next `create` of the same cluster wait on it.
+  private def remove_kubeconfig
+    kubeconfig_path = configuration.kubeconfig_path
+    File.delete(kubeconfig_path) if File.exists?(kubeconfig_path)
   end
 
   private def get_cluster_name_input
@@ -67,16 +81,26 @@ class Cluster::Delete
   end
 
   private def delete_resources
-    switch_to_context("#{settings.cluster_name}-master1", abort_on_error: false, request_timeout: 10, print_output: false)
+    first_master_name = "#{settings.cluster_name}-#{instance_type_suffix(settings.masters_pool)}master1"
+    switch_to_context(first_master_name, abort_on_error: false, request_timeout: 10, print_output: false)
 
     cleanup_external_nodes
     delete_load_balancer if settings.create_load_balancer_for_the_kubernetes_api
-    delete_instances
+    abort_on_failed_instances(delete_instances)
     delete_placement_groups
     delete_network if settings.networking.private_network.enabled
     delete_firewall if settings.networking.private_network.enabled || !settings.networking.public_network.use_local_firewall
     delete_ssh_key
     warn_about_tailscale_cleanup
+  end
+
+  # The steps after this one need the servers gone (a network or placement group in use cannot
+  # be deleted), and the kubeconfig is the easiest way left to look at what is still running.
+  private def abort_on_failed_instances(failed_instances : Array(String))
+    return if failed_instances.empty?
+
+    puts "\nAborting: #{failed_instances.size} instance(s) could not be deleted, see the errors above. Nothing else was removed, and the kubeconfig was kept. Run delete again to finish.".colorize(:red)
+    exit 1
   end
 
   # hetzner-k3s cannot remove nodes from the tailnet on its own. Stale Tailscale
@@ -198,10 +222,11 @@ class Cluster::Delete
     ).run
   end
 
-  private def delete_instances
+  # Returns a line per instance that could not be deleted.
+  private def delete_instances : Array(String)
     initialize_masters
     initialize_worker_nodes
-    detect_nodes_with_kubectl
+    detect_nodes
 
     channel = Channel(String | Exception).new
 
@@ -211,7 +236,7 @@ class Cluster::Delete
           instance_deletor.run
           channel.send(instance_deletor.instance_name)
         rescue e : Exception
-          channel.send(e)
+          channel.send(Exception.new("#{instance_deletor.instance_name}: #{e.message}"))
         end
       end
     end
@@ -222,9 +247,8 @@ class Cluster::Delete
       errors << result if result.is_a?(Exception)
     end
 
-    unless errors.empty?
-      errors.each { |e| puts "Error deleting instance: #{e.message}".colorize(:red) }
-    end
+    errors.each { |e| puts "Error deleting instance #{e.message}".colorize(:red) }
+    errors.map(&.message.to_s)
   end
 
   # Groups are found by the cluster label, not by the flag: a cluster created before the option
@@ -297,8 +321,14 @@ class Cluster::Delete
     instance_deletors.any? { |deletor| deletor.instance_name == instance_name }
   end
 
-  private def detect_nodes_with_kubectl
-    node_names = detect_instances_node_names_only
+  # The servers to delete are the union of three sources, because each one misses some: the
+  # configuration (above) does not know autoscaled nodes or pools removed from it, Kubernetes
+  # does not know a server whose node never joined or was deleted, and it knows nothing at all
+  # when the API is down. The Hetzner listing is therefore always consulted, not only as a
+  # fallback. Whatever the source, `Hetzner::Instance::Delete` only removes a server labelled
+  # as part of this cluster.
+  private def detect_nodes
+    node_names = detect_instances_with_kubectl_node_names_only
     external_node_names = detect_external_node_names
 
     node_names.each do |node_name|
@@ -307,7 +337,10 @@ class Cluster::Delete
     end
 
     delete_external_node_objects(external_node_names)
-    detect_nodes_with_hetzner_api if node_names.empty?
+
+    detect_instances_with_hetzner_api_node_names_only.each do |instance_name|
+      add_instance_deletor(instance_name) unless instance_deletor_exists?(instance_name)
+    end
   end
 
   # Query Kubernetes for nodes labeled hetzner-k3s.io/external=true so they
@@ -350,19 +383,5 @@ class Cluster::Delete
 
   private def add_instance_deletor(instance_name)
     instance_deletors << Hetzner::Instance::Delete.new(settings: settings, hetzner_client: hetzner_client, instance_name: instance_name)
-  end
-
-  private def detect_nodes_with_hetzner_api
-    instance_names = [] of String
-    find_instance_names_by_label("cluster=#{settings.cluster_name}", instance_names)
-
-    settings.worker_node_pools.each do |pool|
-      next unless pool.autoscaling_enabled
-
-      node_group_name = pool.include_cluster_name_as_prefix ? "#{settings.cluster_name}-#{pool.name}" : pool.name
-      find_instance_names_by_label("hcloud/node-group=#{node_group_name}", instance_names)
-    end
-
-    instance_names.each { |instance_name| add_instance_deletor(instance_name) unless instance_deletor_exists?(instance_name) }
   end
 end

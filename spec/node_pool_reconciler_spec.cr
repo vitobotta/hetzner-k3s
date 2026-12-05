@@ -53,7 +53,7 @@ private class FakeNodesClient < Hetzner::Client
 
   private def listing(entries, next_page : Int32? = nil) : String
     servers = entries.map do |entry|
-      labels = entry[:autoscaled] ? %({"hcloud/node-group": "pool"}) : "{}"
+      labels = entry[:autoscaled] ? %({"hcloud/node-group": "pool"}) : %({"cluster": "routing-test"})
       %({"id": #{entry[:id]}, "name": "#{entry[:name]}", "status": "running", "labels": #{labels}})
     end
 

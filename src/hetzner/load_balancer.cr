@@ -10,7 +10,7 @@ class Hetzner::LoadBalancer
     property use_private_ip : Bool?
   end
 
-  property id : Int32
+  property id : Int64
   property name : String
   property private_net : Array(Hetzner::Ipv4)
   property targets : Array(Target) = [] of Target

@@ -33,6 +33,15 @@ class Hetzner::Firewall::Delete
     firewall_name
   end
 
+  ALREADY_REMOVED_CODES = {"firewall_already_removed", "firewall_resource_not_found"}
+
+  def self.already_removed?(response : String) : Bool
+    code = JSON.parse(response).as_h?.try(&.["error"]?).try(&.as_h?).try(&.["code"]?).try(&.as_s?)
+    ALREADY_REMOVED_CODES.includes?(code)
+  rescue JSON::ParseException
+    false
+  end
+
   private def handle_missing_firewall
     log_line "Firewall does not exist, skipping delete"
     firewall_name
@@ -54,6 +63,9 @@ class Hetzner::Firewall::Delete
 
       success, response = hetzner_client.post(path, request_body)
 
+      # A second `delete` after one that got this far: there is nothing left to remove.
+      next if !success && self.class.already_removed?(response)
+
       unless success
         STDERR.puts "[#{default_log_prefix}] Failed to update firewall: #{response}"
         STDERR.puts "[#{default_log_prefix}] Retrying to update firewall in 5 seconds..."
@@ -64,7 +76,9 @@ class Hetzner::Firewall::Delete
 
   private def wait_for_firewall_actions(firewall_id)
     Retriable.retry(max_attempts: 30, backoff: false, base_interval: 10.seconds) do
-      success, response = hetzner_client.get("/firewalls/#{firewall_id}/actions")
+      # Filtered: the list is paginated and every `create` adds actions to it, so on a cluster of
+      # any age the one still running is not on the first page of the unfiltered list.
+      success, response = hetzner_client.get("/firewalls/#{firewall_id}/actions", {:status => "running"})
 
       unless success
         STDERR.puts "[#{default_log_prefix}] Failed to get firewall actions: #{response}"

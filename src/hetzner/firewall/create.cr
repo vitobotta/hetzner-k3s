@@ -165,10 +165,11 @@ class Hetzner::Firewall::Create
 
       wireguard_port = settings.networking.cni.cilium? ? "51871" : "51820"
 
+      # WireGuard is UDP only. The rule used to open the TCP port, which nothing listens on.
       rules << {
-        :description => "Allow wireguard traffic (Cilium)",
+        :description => "Allow WireGuard traffic between nodes",
         :direction   => "in",
-        :protocol    => "tcp",
+        :protocol    => "udp",
         :port        => wireguard_port,
         :source_ips  => [
           "0.0.0.0/0",
