@@ -2,7 +2,7 @@ class Configuration::Validators::NewK3sVersion
   getter errors : Array(String)
   getter current_k3s_version : String
   getter new_k3s_version : String?
-  getter releases : Array(String) | Array(YAML::Any) { ::K3s.available_releases }
+  getter releases : Array(String) { ::K3s.available_releases }
   getter new_version : String { new_k3s_version.not_nil! }
 
   def initialize(@errors, @current_k3s_version, @new_k3s_version)
