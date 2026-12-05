@@ -27,6 +27,7 @@ class Kubernetes::Software::Cilium
   DEFAULT_ENCRYPTION_TYPE         = Configuration::Models::NetworkingConfig::CNIConfig::Cilium::DEFAULT_ENCRYPTION_TYPE
   DEFAULT_ROUTING_MODE            = Configuration::Models::NetworkingConfig::CNIConfig::Cilium::DEFAULT_ROUTING_MODE
   DEFAULT_TUNNEL_PROTOCOL         = "vxlan"
+  INSTALL_ERROR                   = "Failed to install Cilium"
 
   CILIUM_VALUES_TEMPLATE = {{ read_file("#{__DIR__}/../../../templates/cilium_values.yaml") }}
 
@@ -171,47 +172,36 @@ class Kubernetes::Software::Cilium
   end
 
   private def setup_helm_repo
-    command = "helm repo add cilium #{HELM_REPO_URL}"
-    result = run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token)
-
-    unless result.success?
-      raise CiliumInstallationError.new("Failed to add Cilium Helm repository: #{result.output}")
-    end
+    # --force-update refreshes the index of a repository that is already configured: without
+    # it helm skips the download, and a chart version newer than the cached index is "not found".
+    command = "helm repo add --force-update cilium #{HELM_REPO_URL}"
+    run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token, error_message: "Failed to add the Cilium Helm repository")
   end
 
   private def install_cilium
     helm_values_path = settings.networking.cni.cilium.helm_values_path
 
     if helm_values_path && File.exists?(helm_values_path)
-      result = run_shell_command(build_helm_command(helm_values_path), configuration.kubeconfig_path, settings.hetzner_token)
+      run_shell_command(build_helm_command(helm_values_path), configuration.kubeconfig_path, settings.hetzner_token, error_message: INSTALL_ERROR)
     else
       values_content = generate_helm_values
-      values_file = File.tempname("cilium_helm_values", ".yml")
+      # Created exclusively and private: a predictable name in a shared temporary directory,
+      # written and then made world-readable, could be planted by another user of the machine.
+      values_file = File.tempfile("cilium_helm_values", ".yml") { |file| file.print(values_content) }.path
 
       begin
-        File.write(values_file, values_content)
-        File.chmod(values_file, 0o755)
-
         helm_command = build_helm_command(values_file)
 
-        result = run_shell_command(helm_command, configuration.kubeconfig_path, settings.hetzner_token)
+        run_shell_command(helm_command, configuration.kubeconfig_path, settings.hetzner_token, error_message: INSTALL_ERROR)
       ensure
         File.delete(values_file) if File.exists?(values_file)
       end
-    end
-
-    unless result.success?
-      raise CiliumInstallationError.new("Failed to install Cilium CNI: #{result.output}")
     end
   end
 
   private def wait_for_cilium_ready
     command = "kubectl -n #{DEFAULT_NAMESPACE} rollout status ds cilium"
-    result = run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token)
-
-    unless result.success?
-      raise CiliumInstallationError.new("Failed to verify Cilium rollout status: #{result.output}")
-    end
+    run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token, error_message: "Cilium did not finish rolling out")
   end
 
   # Runs once all static nodes have joined, so the test can use two workers when

@@ -60,7 +60,10 @@ class Kubernetes::Software::SystemUpgradeController
 
   private def apply_tolerations_to_deployments(resources : Array(YAML::Any)) : Array(YAML::Any)
     resources.map do |resource|
-      kind = resource["kind"].as_s
+      # An empty document, which a manifest ending in `---` has, is not a mapping.
+      next resource unless resource.raw.is_a?(Hash)
+
+      kind = resource["kind"]?.try(&.as_s?)
 
       if kind == "Deployment"
         patched_deployment = deployment_with_added_toleration(resource)

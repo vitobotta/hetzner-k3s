@@ -152,7 +152,7 @@ module Hetzner::K3s
         required: true
 
       define_flag force : Bool,
-        description: "Force upgrade of the cluster without any prompts",
+        description: "Continue without asking the version check questions (the cluster name is still asked for)",
         long: "force",
         required: false,
         default: false

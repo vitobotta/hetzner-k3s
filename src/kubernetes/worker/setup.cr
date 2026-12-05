@@ -64,11 +64,14 @@ class Kubernetes::Worker::Setup
     workers
   end
 
+  # A worker is named <cluster>-[<instance type>-]pool-<pool>-worker<n>. The longest pool name
+  # is tried first, since one pool name can end with another ("db" and "big-pool-db").
   private def pool_of(worker : Hetzner::Instance)
     name_without_index = worker.name.split("-")[0..-2].join("-")
+    cluster = Regex.escape(@settings.cluster_name)
 
-    @settings.worker_node_pools.find do |pool|
-      name_without_index =~ /^#{Regex.escape(@settings.cluster_name)}-.*pool-#{Regex.escape(pool.name.to_s)}$/
+    @settings.worker_node_pools.sort_by { |pool| -pool.name.to_s.size }.find do |pool|
+      name_without_index.matches?(/\A#{cluster}-([a-z\d]+-)?pool-#{Regex.escape(pool.name.to_s)}\z/)
     end
   end
 
@@ -82,7 +85,7 @@ class Kubernetes::Worker::Setup
   private def wait_for_one_worker_to_be_ready(first_master : Hetzner::Instance, worker_names : Array(String))
     return if worker_names.empty?
 
-    log_line "Waiting for at least one worker node to be ready...", log_prefix: "Cluster Autoscaler"
+    log_line "Waiting for at least one worker node to be ready..."
 
     timeout = Time.monotonic + 5.minutes
 
@@ -97,7 +100,7 @@ class Kubernetes::Worker::Setup
       break if ready
 
       if Time.monotonic > timeout
-        log_line "Timeout waiting for worker nodes, aborting", log_prefix: "Cluster Autoscaler"
+        log_line "No worker node became ready within 5 minutes, aborting. Check `journalctl -u k3s-agent` on a worker."
         exit 1
       end
 

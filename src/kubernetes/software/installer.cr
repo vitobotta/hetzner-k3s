@@ -20,10 +20,13 @@ class Kubernetes::Software::Installer
 
   def install_all(first_master, masters, ssh, autoscaling_worker_node_pools)
     install_cni_if_needed
-    configure_coredns
-    configure_local_path_storage_class
     create_hetzner_secret
     install_hetzner_cloud_controller_manager_if_enabled
+    # After the Cloud Controller Manager: until it initialises a node, the node carries the
+    # node.cloudprovider.kubernetes.io/uninitialized taint, which CoreDNS does not tolerate, so
+    # on a new cluster a rollout waited on before it can only time out.
+    configure_coredns
+    configure_local_path_storage_class
     install_hetzner_csi_driver_if_enabled
     install_system_upgrade_controller_if_enabled
     install_gvisor_if_enabled

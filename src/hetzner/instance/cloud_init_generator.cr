@@ -1,6 +1,8 @@
 require "crinja"
 require "compress/gzip"
 require "base64"
+require "json"
+require "yaml"
 
 class Hetzner::Instance::CloudInitGenerator
   CLOUD_INIT_YAML = {{ read_file("#{__DIR__}/../../../templates/cloud_init.yaml") }}
@@ -318,8 +320,29 @@ class Hetzner::Instance::CloudInitGenerator
 
   private def format_additional_commands(commands)
     commands.map do |command|
-      command.includes?("\n") ? format_multiline_command(command) : command
+      command.includes?("\n") ? format_multiline_command(command) : self.class.runcmd_item(command)
     end
+  end
+
+  # A command is written into the `runcmd` list as it is, where YAML reads it before any shell
+  # does: `curl -H "Accept: text/plain" ...` is a mapping there, `[ -f /x ] && rm /x` does not
+  # parse, and either one makes cloud-init drop the whole list, the k3s setup included.
+  #
+  # Quoted only when YAML would not hand the command back, so that every command that works
+  # today renders exactly as before and no cloud-init, nor the autoscaler configuration built
+  # from it, changes for it. A command that already carries its own YAML quotes is left alone.
+  def self.runcmd_item(command : String) : String
+    parsed = begin
+      YAML.parse("- #{command}")[0].raw
+    rescue YAML::ParseException
+      nil
+    end
+
+    return command if parsed == command.strip
+    return command if parsed.is_a?(Array)
+    return command if parsed.is_a?(String) && (command.starts_with?('"') || command.starts_with?('\''))
+
+    command.to_json
   end
 
   private def format_multiline_command(command)

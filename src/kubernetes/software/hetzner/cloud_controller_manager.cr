@@ -40,7 +40,15 @@ class Kubernetes::Software::Hetzner::CloudControllerManager
 
   private def patch_cluster_cidr(manifest : String) : String
     cluster_cidr = settings.networking.cluster_cidr
-    manifest.gsub(/--cluster-cidr=[^"]+/, "--cluster-cidr=#{cluster_cidr}")
+    pattern = /--cluster-cidr=[^"\s]+/
+
+    # Only the manifest for private networks carries the argument. When it is expected and
+    # missing, the routes would be allocated from whatever the manifest defaults to.
+    if settings.networking.private_network.enabled && !manifest.matches?(pattern)
+      log_line "The Cloud Controller Manager manifest has no --cluster-cidr argument to set to #{cluster_cidr}: check addons.cloud_controller_manager.manifest_url", log_prefix: default_log_prefix
+    end
+
+    manifest.gsub(pattern, "--cluster-cidr=#{cluster_cidr}")
   end
 
   private def patch_robot_enabled(manifest : String) : String

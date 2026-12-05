@@ -145,7 +145,10 @@ class Kubernetes::Software::ClusterAutoscaler
 
   private def patch_resources(resources : Array(YAML::Any)) : Array(YAML::Any)
     resources.map do |resource|
-      kind = resource["kind"].as_s
+      # An empty document, which a manifest ending in `---` has, is not a mapping.
+      next resource unless resource.raw.is_a?(Hash)
+
+      kind = resource["kind"]?.try(&.as_s?)
 
       case kind
       when "Deployment"
@@ -300,13 +303,15 @@ verbs: [#{DRA_VERBS.map { |verb| %("#{verb}") }.join(", ")}]
       value = taint.value
       next unless key && value
 
+      # The same reading as the node's own registration (LabelsAndTaintsGenerator): without an
+      # effect the node gets NoSchedule, and the autoscaler has to know about that taint too, or
+      # it adds nodes for pods that do not tolerate it.
       value_parts = value.split(":")
-      next if value_parts.size < 2
 
       taints << {
         "key"    => key,
         "value"  => value_parts[0],
-        "effect" => value_parts[1],
+        "effect" => value_parts[1]? || Kubernetes::Script::LabelsAndTaintsGenerator::DEFAULT_TAINT_EFFECT,
       }
     end
     taints
@@ -375,7 +380,14 @@ verbs: [#{DRA_VERBS.map { |verb| %("#{verb}") }.join(", ")}]
     return unless containers
 
     autoscaler_container = containers.find { |c| c.name == CLUSTER_AUTOSCALER_NAME }
-    patch_autoscaler_container(autoscaler_container) if autoscaler_container
+
+    # Left unpatched, the deployment would run with the node groups of the upstream example.
+    unless autoscaler_container
+      log_line "The Cluster Autoscaler manifest has no container named #{CLUSTER_AUTOSCALER_NAME} to configure: check addons.cluster_autoscaler.manifest_url or local_manifest_path", log_prefix: default_log_prefix
+      exit 1
+    end
+
+    patch_autoscaler_container(autoscaler_container)
   end
 
   private def patch_deployment_volumes(deployment : Kubernetes::Resources::Deployment) : Void
