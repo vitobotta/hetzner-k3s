@@ -130,7 +130,7 @@ schedule_workloads_on_masters: false # set to true to allow pods to be scheduled
 masters_pool:
   instance_type: cpx22
   instance_count: 3 # for HA; you can also create a single master cluster for dev and testing (not recommended for production)
-  locations: # You can choose a single location for single master clusters or if you prefer to have all masters in the same location. For regional clusters (which are only available in the eu-central network zone), each master needs to be placed in a separate location.
+  locations: # One location per master, in master order. Repeat the same location to keep all masters in one place. For regional clusters (which are only available in the eu-central network zone), each master needs to be placed in a separate location.
     - fsn1
     - hel1
     - nbg1
@@ -193,11 +193,11 @@ worker_node_pools:
 #     enabled: true   # Hetzner Cloud Controller Manager (default true). Disabling stops automatic LB provisioning for Service objects.
 #     manifest_url: "https://github.com/hetznercloud/hcloud-cloud-controller-manager/releases/download/v1.39.3/ccm-networks.yaml"
 #   system_upgrade_controller:
-#     enabled: true   # System Upgrade Controller (default true). Set to false to omit autoscaling.
+#     enabled: true   # System Upgrade Controller (default true). Set to false to skip installing it; `upgrade` needs it.
 #     deployment_manifest_url: "https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.1/system-upgrade-controller.yaml"
 #     crd_manifest_url: "https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.1/crd.yaml"
 #   embedded_registry_mirror:
-#     enabled: false # Enables fast p2p distribution of container images between nodes for faster pod startup. Check if your k3s version is compatible before enabling this option. You can find more information at https://docs.k3s.io/installation/registry-mirror
+#     enabled: true # Fast p2p distribution of container images between nodes for faster pod startup (default true). Set to false if your k3s version does not support it. You can find more information at https://docs.k3s.io/installation/registry-mirror
 #   gvisor:
 #     enabled: false # Adds the gVisor (runsc) container runtime next to runc and a "gvisor" RuntimeClass. Debian and Ubuntu images only. See "Sandboxed workloads with gVisor" below.
 #     version: "20261116.0" # runsc build installed from the gVisor apt repository. Pinned on purpose; the repository itself is rolling.
@@ -347,7 +347,7 @@ When setting `masters_pool`.`instance_count`, keep in mind that if you set it to
 
 The `datastore` section configures how Kubernetes stores its cluster state. The default mode is `etcd`, which runs an embedded etcd cluster on your master nodes—this is the recommended option for most deployments. For very large clusters or special requirements, you can use `external` mode with an external datastore (etcd, PostgreSQL, or MySQL) by specifying the connection string in `external_datastore_endpoint`. The etcd mode also supports optional S3 backup configuration for disaster recovery. Restoring a cluster from one of those snapshots, local or from the bucket, is covered in [etcd Snapshots and Restore](Etcd_snapshots_and_restore.md).
 
-You can define any number of worker node pools, either static or autoscaled, and create pools with nodes of different specifications to handle various workloads. Every pool needs a unique `name`: pool names may only contain lowercase letters, digits and dashes, and must start with a letter, because the name is used to build the names of the Hetzner Cloud servers in the pool. Each pool can have optional `labels` and `taints`. Labels are key-value pairs that help you target specific nodes when scheduling workloads using node selectors or affinity rules. Taints prevent pods from being scheduled on certain nodes unless the pods explicitly tolerate the taint—useful for dedicating nodes to specific workloads or keeping certain nodes free for particular purposes.
+You can define any number of worker node pools, either static or autoscaled, and create pools with nodes of different specifications to handle various workloads. Every pool needs a unique `name`: pool names may only contain lowercase letters, digits and dashes, and must start and end with a letter or a digit, because the name is used to build the names of the Hetzner Cloud servers in the pool. Each pool can have optional `labels` and `taints`. Labels are key-value pairs that help you target specific nodes when scheduling workloads using node selectors or affinity rules. Taints prevent pods from being scheduled on certain nodes unless the pods explicitly tolerate the taint—useful for dedicating nodes to specific workloads or keeping certain nodes free for particular purposes.
 
 Settings, such as `additional_packages`, `additional_pre_k3s_commands`, and `additional_post_k3s_commands`, can be specified at the root level of the configuration file or for each individual pool if different settings are needed. If these settings are configured at the pool level, they will override any settings defined at the root level.
 
@@ -366,7 +366,7 @@ The `addons` section controls which components hetzner-k3s installs automaticall
 - **traefik**: k3s's built-in ingress controller. Disabled by default; enable if you want a quick ingress solution without installing your own.
 - **servicelb**: k3s's built-in load balancer for bare-metal environments. Disabled by default; typically not needed when using Hetzner's load balancers.
 - **metrics_server**: Enables `kubectl top` commands for viewing resource usage. Disabled by default.
-- **embedded_registry_mirror**: Enables peer-to-peer distribution of container images between nodes for faster pod startup. Disabled by default; check k3s version compatibility before enabling.
+- **embedded_registry_mirror**: Enables peer-to-peer distribution of container images between nodes for faster pod startup. Enabled by default; set `addons.embedded_registry_mirror.enabled: false` if your k3s version does not support it.
 - **gvisor**: Installs the gVisor (runsc) container runtime next to runc and creates a `gvisor` RuntimeClass, so selected pods can run under a user-space kernel. Debian and Ubuntu images only. Disabled by default, because only pods that ask for it use it. See [Sandboxed workloads with gVisor](#sandboxed-workloads-with-gvisor).
 
 The bundled Hetzner Cloud Controller Manager and CSI driver manifests support Kubernetes 1.34 and later, because upstream stopped supporting 1.33 in both. A cluster still on an older release should pin `addons.cloud_controller_manager.manifest_url` and `addons.csi_driver.manifest_url` to the URLs from the previous hetzner-k3s release. See the [upgrade notes](Important_upgrade_notes.md).
@@ -525,11 +525,15 @@ hetzner-k3s create --config cluster_config.yaml | tee create.log
 
 If you need to bypass the validation that your current IP is included in the allowed SSH/API networks, add `--skip-current-ip-validation`.
 
+The configuration is checked before anything is created. A key that hetzner-k3s does not know, such as a misspelled setting or one placed in the wrong section, is reported as a warning with its full path (`networking.ssh.use_ssh_agent is not a setting hetzner-k3s knows, so it is ignored`). The run continues, since the setting simply keeps its default, so read the warnings on the first run of a new configuration.
+
+`create` can be run again at any time. If a server cannot be created, or a node fails its setup, the command names the node, exits with status 1, and the next run picks up where it stopped.
+
 This process will take a few minutes, depending on how many master and worker nodes you have.
 
 ### Disabling public IPs (IPv4 or IPv6 or both) on nodes
 
-To improve security and save on IPv4 address costs, you can disable the public interface for all nodes by setting `enable_public_net_ipv4: false` and `enable_public_net_ipv6: false`. These settings are global and will apply to all master and worker nodes. If you disable public IPs, make sure to run hetzner-k3s from a machine that has access to the same private network as the nodes, either directly or through a VPN.
+To improve security and save on IPv4 address costs, you can disable the public interface for all nodes by setting `networking.public_network.ipv4: false` and `networking.public_network.ipv6: false`. These settings are global and will apply to all master and worker nodes. If you disable public IPs, make sure to run hetzner-k3s from a machine that has access to the same private network as the nodes, either directly or through a VPN.
 
 Additional networking setup is required via cloud-init, so it’s important that the machine you use to run hetzner-k3s has internet access and DNS configured correctly. Otherwise, the cluster creation process will get stuck after creating the nodes. For more details and instructions, you can refer to [this discussion](https://github.com/vitobotta/hetzner-k3s/discussions/252).
 
@@ -619,15 +623,16 @@ worker_node_pools:
 
 #### Advanced Timing Configuration
 
-You can customize the autoscaler's behavior with these optional parameters at the root level of your configuration:
+You can customize the autoscaler's behavior with these optional parameters under `addons.cluster_autoscaler`:
 
 ```yaml
-cluster_autoscaler:
-  scan_interval: "2m"                      # How often cluster is reevaluated for scale up or down
-  scale_down_delay_after_add: "10m"        # How long after scale up that scale down evaluation resumes
-  scale_down_delay_after_delete: "10s"     # How long after node deletion that scale down evaluation resumes
-  scale_down_delay_after_failure: "15m"    # How long after scale down failure that scale down evaluation resumes
-  max_node_provision_time: "15m"           # Maximum time CA waits for node to be provisioned
+addons:
+  cluster_autoscaler:
+    scan_interval: "2m"                      # How often cluster is reevaluated for scale up or down
+    scale_down_delay_after_add: "10m"        # How long after scale up that scale down evaluation resumes
+    scale_down_delay_after_delete: "10s"     # How long after node deletion that scale down evaluation resumes
+    scale_down_delay_after_failure: "15m"    # How long after scale down failure that scale down evaluation resumes
+    max_node_provision_time: "15m"           # Maximum time CA waits for node to be provisioned
 
 worker_node_pools:
 - name: autoscaled-pool
@@ -938,7 +943,7 @@ Before `create` or `upgrade` changes anything, they read the ConfigMap and stop 
 - If you enable autoscaling for a nodepool, avoid changing this setting later, as it can cause issues with the autoscaler.
 - Autoscaling is only supported with Ubuntu or other default images, not snapshots.
 - If you already have SSH keys in your Hetzner project, it's best to use a different key for your cluster—unless there's already a key with the same name and fingerprint as the one in your config file.  Hetzner doesn't allow two keys with the same fingerprint in one project. So if you've already added the key from your config but under a different name, Hetzner won't let you add it again. In that case, hetzner-k3s will skip creating the key and won't inject any SSH key into the cluster nodes.  Without an SSH key, Hetzner sets up the nodes with password login instead. That means you'll get an email for each node with its root password. Managing several nodes this way can get tricky. To avoid this, you can either use a new keypair for your cluster, or set `existing_ssh_key_name` in the SSH config to reference the existing key by name. When using `existing_ssh_key_name`, hetzner-k3s will use the specified key instead of creating a new one, and it won't delete the key when you delete the cluster.
-- SSH keys with passphrases can only be used if you set `networking`.`ssh`.`use_ssh_agent` to `true` and use an SSH agent to access your key. For example, on macOS, you can start an agent like this:
+- SSH keys with passphrases can only be used if you set `networking`.`ssh`.`use_agent` to `true` and use an SSH agent to access your key. For example, on macOS, you can start an agent like this:
 
 ```bash
 eval "$(ssh-agent -s)"

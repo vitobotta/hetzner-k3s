@@ -36,11 +36,11 @@ worker_node_pools:
   location: fsn1
   grow_root_partition_automatically: false  # Disable for storage nodes
   additional_post_k3s_commands:
-  - [ sgdisk, -e, /dev/sda ]
-  - [ partprobe ]
-  - [ parted, -s, /dev/sda, mkpart, primary, ext4, "50%", "100%" ]
-  - [ growpart, /dev/sda, "1" ]
-  - [ resize2fs, /dev/sda1 ]
+  - sgdisk -e /dev/sda
+  - partprobe
+  - parted -s /dev/sda mkpart primary ext4 50% 100%
+  - growpart /dev/sda 1
+  - resize2fs /dev/sda1
 
 - name: regular-workers
   instance_type: cpx22
@@ -59,31 +59,33 @@ worker_node_pools:
 
 Add these `additional_post_k3s_commands` to disable automatic growth and manually resize partitions:
 
+Each command is a string, run by a shell as root. The commands run again on every `create`, because `create` runs the install script on the nodes that already exist too, so anything you put here has to tolerate a second run. A command that fails does not stop the script.
+
 ```yaml
 additional_post_k3s_commands:
-- [ sgdisk, -e, /dev/sda ]
-- [ partprobe ]
-- [ parted, -s, /dev/sda, mkpart, primary, ext4, "50%", "100%" ]
-- [ growpart, /dev/sda, "1" ]
-- [ resize2fs, /dev/sda1 ]
+- sgdisk -e /dev/sda
+- partprobe
+- parted -s /dev/sda mkpart primary ext4 50% 100%
+- growpart /dev/sda 1
+- resize2fs /dev/sda1
 ```
 
 ### Command Breakdown
 
-1. **`[ sgdisk, -e, /dev/sda ]`**
+1. **`sgdisk -e /dev/sda`**
    - Expands the GPT partition table to use the entire disk space
 
-2. **`[ partprobe ]`**
+2. **`partprobe`**
    - Notifies the kernel of partition table changes
 
-3. **`[ parted, -s, /dev/sda, mkpart, primary, ext4, "50%", "100%" ]`**
+3. **`parted -s /dev/sda mkpart primary ext4 50% 100%`**
    - Creates a new partition using the remaining 50% of disk space
    - Available for Rook Ceph or other storage solutions
 
-4. **`[ growpart, /dev/sda, "1" ]`**
+4. **`growpart /dev/sda 1`**
    - Resizes root partition (partition 1) to use 50% of the disk
 
-5. **`[ resize2fs, /dev/sda1 ]`**
+5. **`resize2fs /dev/sda1`**
    - Expands the ext4 filesystem to use the entire root partition
 
 ## Result
@@ -121,11 +123,11 @@ worker_node_pools:
   location: fsn1
   grow_root_partition_automatically: false  # Override: manual partitioning
   additional_post_k3s_commands:
-  - [ sgdisk, -e, /dev/sda ]
-  - [ partprobe ]
-  - [ parted, -s, /dev/sda, mkpart, primary, ext4, "50%", "100%" ]
-  - [ growpart, /dev/sda, "1" ]
-  - [ resize2fs, /dev/sda1 ]
+  - sgdisk -e /dev/sda
+  - partprobe
+  - parted -s /dev/sda mkpart primary ext4 50% 100%
+  - growpart /dev/sda 1
+  - resize2fs /dev/sda1
 
 - name: regular-workers
   instance_type: cpx22

@@ -16,6 +16,14 @@ This command will remove all the resources in the Hetzner Cloud project that wer
 
 Additionally, to delete a cluster, you must ensure that `protect_against_deletion` is set to `false`. When you execute the `delete` command, you'll also need to enter the cluster's name to confirm the deletion. These steps are in place to avoid accidentally deleting a cluster you intended to keep.
 
+`--force` skips both: the protection setting is not checked and the name is not asked for. It exists for pipelines, where there is no terminal to type the name on, so treat a `delete --force` in a script with the care the two checks would have given you.
+
+Without a terminal and without `--force`, `delete` stops with exit status 1 instead of waiting for input.
+
+### What Gets Deleted
+
+Servers are deleted only when their Hetzner labels say they belong to this cluster (`cluster=<cluster name>`, or the node group label of one of its autoscaled pools). A server that only shares a name with a node is left alone and reported. If a server cannot be deleted, the command says which one, exits with status 1, and can be run again.
+
 ### Resources Not Automatically Deleted
 
 Keep in mind that the following resources created by your applications will not be deleted automatically. You'll need to remove those manually:
@@ -62,8 +70,7 @@ This visual approach is recommended as it's easier to identify which resources b
 If you get an error about the cluster being protected:
 
 1. **Check Configuration**: Ensure `protect_against_deletion: false` is set in your config file
-2. **Verify Cluster Name**: Make sure you're entering the correct cluster name when prompted
-3. **Check kubeconfig**: Sometimes the cluster name is read from the kubeconfig location
+2. **Verify Cluster Name**: Make sure you're entering the correct cluster name when prompted, which is the `cluster_name` of the config file
 
 ### Resources Stuck in Deletion
 

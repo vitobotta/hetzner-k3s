@@ -9,7 +9,7 @@ There are several ways to run Kubernetes on Hetzner Cloud. This page explains wh
 | Factor | hetzner-k3s | Managed Services | Terraform-based | Cluster API |
 |--------|-------------|------------------|-----------------|-------------|
 | **Setup time** | 2-3 minutes | 5-10 minutes | 15-30+ minutes | 20+ minutes |
-| **Dependencies** | CLI only | Account signup | Terraform, Packer, HCL | Management cluster |
+| **Dependencies** | CLI, kubectl and Helm | Account signup | Terraform, Packer, HCL | Management cluster |
 | **Data privacy** | Full control | Third-party access | Full control | Full control |
 | **Monthly cost** | Infrastructure only | Infrastructure + platform fees (scale with cluster size) | Infrastructure only | Infrastructure only |
 | **Credential exposure** | None | API tokens to third party | None | None |
@@ -32,11 +32,12 @@ In stress testing, a 500-node cluster was created in under 11 minutes.
 
 ### Minimal Dependencies
 
-You need exactly three things:
+You need four things:
 
 1. A Hetzner Cloud API token
 2. An SSH key pair
 3. The hetzner-k3s CLI tool
+4. `kubectl` and Helm on the machine that runs it
 
 No Terraform, Packer, Ansible, or existing Kubernetes cluster. No need to learn HCL or manage Terraform state.
 

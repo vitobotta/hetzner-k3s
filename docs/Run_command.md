@@ -25,7 +25,7 @@ hetzner-k3s run --config cluster.yaml --command "sudo apt update && sudo apt upg
 Execute a single command on a specific instance:
 
 ```bash
-hetzner-k3s run --config cluster.yaml --command "hostname" --instance "worker-node-1"
+hetzner-k3s run --config cluster.yaml --command "hostname" --instance "my-cluster-pool-workers-worker1"
 ```
 
 ### 2. Running Scripts
@@ -39,16 +39,22 @@ hetzner-k3s run --config cluster.yaml --script fix-ssh.sh
 Execute a script file on a specific instance:
 
 ```bash
-hetzner-k3s run --config cluster.yaml --script fix-ssh.sh --instance "master-node-1"
+hetzner-k3s run --config cluster.yaml --script fix-ssh.sh --instance "my-cluster-master1"
 ```
 
 ## Option Parameters
 
 - `--command`: The shell command to execute
 - `--script`: The path to a script file to execute
-- `--instance`: The name of a specific instance to run the command/script on (if not specified, runs on all instances)
+- `--instance`: The full name of a specific instance to run the command/script on, as shown by `kubectl get nodes` (if not specified, runs on all instances)
 
 **Note**: You must specify exactly one of either `--command` or `--script`.
+
+## Exit Status
+
+`run` exits with status 0 only when the command or script succeeded on every node. If it failed on a node, or a node could not be reached, the summary at the end lists those nodes and the exit status is 1, so a pipeline can rely on it. The output of each node is printed in one piece, under the name of the node.
+
+A script is copied to a temporary file on the node, run from there and then removed. It can be up to 90 KB.
 
 ## Examples
 
@@ -61,7 +67,7 @@ hetzner-k3s run --config my-cluster.yaml --command "uname -a && df -h"
 ### Example 2: Update packages on a specific worker node
 
 ```bash
-hetzner-k3s run --config my-cluster.yaml --command "sudo apt update && sudo apt list --upgradable" --instance worker-1
+hetzner-k3s run --config my-cluster.yaml --command "sudo apt update && sudo apt list --upgradable" --instance my-cluster-pool-workers-worker1
 ```
 
 ### Example 3: Run the SSH fix script on all nodes
@@ -73,7 +79,7 @@ hetzner-k3s run --config my-cluster.yaml --script fix-ssh.sh
 ### Example 4: Run a custom maintenance script on master node only
 
 ```bash
-hetzner-k3s run --config my-cluster.yaml --script maintenance.sh --instance master-1
+hetzner-k3s run --config my-cluster.yaml --script maintenance.sh --instance my-cluster-master1
 ```
 
 ## How It Works

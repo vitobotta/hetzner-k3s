@@ -13,8 +13,8 @@ Before installing hetzner-k3s, you'll need:
 | **Hetzner Cloud account** | [Sign up here](https://hetzner.cloud/?ref=mqx6KKKwyook) if you don't have one |
 | **API token** | Create one in Cloud Console → Security → API Tokens (read & write permissions) |
 | **SSH key pair** | For accessing cluster nodes |
-| **kubectl** | For interacting with your cluster ([installation guide](https://kubernetes.io/docs/tasks/tools/#kubectl)) |
-| **Helm** | For installing applications ([installation guide](https://helm.sh/docs/intro/install/)) |
+| **kubectl** | Required by `create` and `upgrade`, and for interacting with your cluster ([installation guide](https://kubernetes.io/docs/tasks/tools/#kubectl)) |
+| **Helm** | Required by `create`, and for installing applications ([installation guide](https://helm.sh/docs/intro/install/)) |
 
 ---
 
