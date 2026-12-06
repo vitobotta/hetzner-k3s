@@ -32,13 +32,6 @@ class Cluster::Upgrade
     Crinja.render(UPGRADE_PLAN_MANIFEST_FOR_WORKERS, {new_k3s_version: new_k3s_version, worker_upgrade_concurrency: concurrency})
   end
 
-  # Counted by role label. This used to count the lines of `kubectl get nodes | grep -v master`,
-  # which is 1 for no output at all, so the plan for the workers was created even without
-  # workers, and which left out any worker with "master" in its name.
-  def self.worker_count(node_roles : String) : Int32
-    node_roles.lines.count { |line| !line.strip.empty? && !line.includes?("node-role.kubernetes.io/control-plane") }
-  end
-
   # One instance for the check and the write, so a cluster found unreachable is not waited on twice.
   private getter version_record : Kubernetes::CliVersionRecord do
     Kubernetes::CliVersionRecord.new(configuration)
@@ -82,12 +75,6 @@ class Cluster::Upgrade
     self.class.masters_plan(new_k3s_version)
   end
 
-  private def workers_count
-    command = "kubectl get nodes --no-headers -o custom-columns=NAME:.metadata.name,LABELS:.metadata.labels"
-    result = run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token, error_message: "Failed to list the nodes of the cluster", print_output: false)
-    self.class.worker_count(result.output)
-  end
-
   private def create_upgrade_plan_for_controlplane
     command = "kubectl apply -f - <<-EOF\n#{masters_upgrade_manifest.strip}\nEOF"
     run_shell_command command, configuration.kubeconfig_path, settings.hetzner_token, error_message: "Failed to create upgrade plan for controlplane"
@@ -97,9 +84,10 @@ class Cluster::Upgrade
     self.class.workers_plan(new_k3s_version, settings.k3s_upgrade_concurrency)
   end
 
+  # Applied whether or not the cluster has workers at this moment. The plan stays in the cluster
+  # and the controller applies it to any worker that joins later: skipping it would leave the
+  # plan of an earlier upgrade in place, naming an older version than the masters now run.
   private def create_upgrade_plan_for_workers
-    return if workers_count.zero?
-
     command = "kubectl apply -f - <<-EOF\n#{workers_upgrade_manifest.strip}\nEOF"
     run_shell_command command, configuration.kubeconfig_path, settings.hetzner_token, error_message: "Failed to create upgrade plan for workers"
   end

@@ -17,6 +17,13 @@ module RunCommandSpec
     Cluster::Run.parse_outcome(on_node(payload), MARKER)
   end
 
+  # The same, on a node where no file can be written.
+  def self.outcome_without_disk_space(payload : String) : Cluster::Run::Outcome
+    output = IO::Memory.new
+    Process.run("bash", ["-c", "ulimit -f 0\n" + Cluster::Run.remote_shell(payload, false, MARKER)], output: output, error: output)
+    Cluster::Run.parse_outcome(output.to_s, MARKER)
+  end
+
   # Stands in for SSH: runs the command locally, and fails like SSH does for a node named "down".
   class LocalSSH < Util::SSH
     def run(instance, port, command, use_ssh_agent, print_output = true, disable_log_prefix = false, capture_output = false)
@@ -31,7 +38,7 @@ module RunCommandSpec
   class Run < Cluster::Run
     getter printed = IO::Memory.new
 
-    def failed_count(instances, payload)
+    def failed(instances, payload)
       execute_on_each_instance(instances, "Script", payload)
     end
 
@@ -93,6 +100,14 @@ describe Cluster::Run do
       File.exists?(outcome.output).should be_false
     end
 
+    it "reports a failure, and runs nothing, when the payload cannot be written to the node" do
+      outcome = RunCommandSpec.outcome_without_disk_space("echo this must not run")
+
+      outcome.exit_status.should eq(1)
+      outcome.output.should contain("Could not write the command to a temporary file on this node")
+      outcome.output.should_not contain("this must not run\n")
+    end
+
     it "runs the payload with sudo when asked to" do
       Cluster::Run.remote_shell("true", true, RunCommandSpec::MARKER).should contain(%(\nsudo bash "$payload" 2>&1\n))
     end
@@ -106,6 +121,20 @@ describe Cluster::Run do
       outcome.success?.should be_false
       outcome.output.should eq("bash: something went wrong")
     end
+
+    it "reads the status of a payload that printed bytes that are not UTF-8" do
+      outcome = Cluster::Run.parse_outcome("caf\xff\n#{RunCommandSpec::MARKER}:0\n", RunCommandSpec::MARKER)
+
+      outcome.exit_status.should eq(0)
+      outcome.output.should start_with("caf")
+    end
+
+    it "reads the status when something was printed after it" do
+      outcome = Cluster::Run.parse_outcome("done\n\n#{RunCommandSpec::MARKER}:0\nfrom a background job\n", RunCommandSpec::MARKER)
+
+      outcome.exit_status.should eq(0)
+      outcome.output.should eq("done\nfrom a background job")
+    end
   end
 
   it "counts a node whose script fails, and a node it cannot reach, as failed" do
@@ -113,9 +142,9 @@ describe Cluster::Run do
       run = RunCommandSpec::Run.new(loader)
       instances = [RunCommandSpec.instance("up"), RunCommandSpec.instance("down")]
 
-      run.failed_count(instances, "exit 0").should eq(1)
-      run.failed_count(instances, "echo broken; exit 2").should eq(2)
-      run.failed_count([RunCommandSpec.instance("up")], "exit 0").should eq(0)
+      run.failed(instances, "exit 0").should eq(["down"])
+      run.failed(instances, "echo broken; exit 2").should eq(["down", "up"])
+      run.failed([RunCommandSpec.instance("up")], "exit 0").should be_empty
 
       printed = run.printed.to_s
       printed.should contain("=== Instance: up (192.0.2.5) ===\nbroken\n")

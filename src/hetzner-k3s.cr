@@ -291,7 +291,13 @@ begin
 rescue ex : Exception
   # The last resort: an error nothing closer to its cause turned into a message. A stack trace
   # helps nobody who is not debugging the tool itself, so it is shown only on request.
-  STDERR.puts "Error: #{ex.message}".colorize(:red)
-  ex.inspect_with_backtrace(STDERR) if ENV["DEBUG"]? == "true"
+  STDERR.puts "Error: #{ex.message.presence || ex.class.name}".colorize(:red)
+
+  if ENV["DEBUG"]? == "true"
+    ex.inspect_with_backtrace(STDERR)
+  else
+    STDERR.puts "Run the command again with DEBUG=true to see where the error came from."
+  end
+
   exit 1
 end

@@ -92,16 +92,35 @@ module K3s
   private def self.fetch_all_releases_from_github : Array(String)
     releases = [] of String
     next_page_url = RELEASES_URL
+    token = ENV["GITHUB_TOKEN"]?
 
-    while next_page_url
-      response = Crest.get(next_page_url, json: true, headers: github_headers(next_page_url), connect_timeout: CONNECT_TIMEOUT, read_timeout: READ_TIMEOUT)
+    while url = next_page_url
+      response = begin
+        github_get(url, token)
+      rescue ex : Crest::Unauthorized
+        raise ex unless token
+
+        # The list is public: a token that has expired, or one of another GitHub, must not be
+        # the reason it cannot be read.
+        STDERR.puts "[k3s releases] GitHub did not accept GITHUB_TOKEN, asking without it."
+        token = nil
+        github_get(url, token)
+      end
+
       response_releases = JSON.parse(response.body).as_a
       releases.concat(response_releases.map { |release| release["name"].as_s })
 
       next_page_url = extract_next_github_page_url(response.headers["Link"]?)
     end
 
+    # Raised, so that the caller keeps the list it has cached instead of replacing it with nothing.
+    raise "GitHub returned an empty list of releases" if releases.empty?
+
     releases.reverse
+  end
+
+  private def self.github_get(url : String, token : String?)
+    Crest.get(url, json: true, headers: github_headers(url, token), connect_timeout: CONNECT_TIMEOUT, read_timeout: READ_TIMEOUT)
   end
 
   # GITHUB_TOKEN, when set, lifts the limit of 60 anonymous requests an hour per address, which
@@ -217,7 +236,7 @@ module K3s
 
     return nil if unreachable.empty?
 
-    raise TokenUnavailable.new("Could not read the k3s token from #{unreachable.join(", ")}. Nothing was changed. Run the command again once the masters can be reached over SSH.")
+    raise TokenUnavailable.new("Could not read the k3s token from #{unreachable.join(", ")}. k3s was left as it is on every node. Run the command again once the masters can be reached over SSH.")
   end
 
   private def self.read_token_with_retries(settings : Configuration::Main, master : Hetzner::Instance) : String?

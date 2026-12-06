@@ -43,13 +43,19 @@ class Cluster::Run
   # nothing in the payload (quotes, a here-document of its own) can end the upload early, which a
   # here-document with a fixed delimiter did. The exit status comes back on a marker line, with
   # stdout and stderr above it, so a failure shows what the payload printed.
+  #
+  # A payload that could not be written whole (a full disk, no `base64`) is a failure with its
+  # reason, never a run of half a script. The signal trap is there for shells that skip the
+  # EXIT trap when a signal ends them, which would leave the file behind.
   def self.remote_shell(payload : String, use_sudo : Bool, marker : String) : String
     sudo = use_sudo ? "sudo " : ""
 
     <<-SH
+    exec 2>&1
     payload=$(mktemp) || { printf '\\n%s:%s\\n' '#{marker}' 1; exit 0; }
     trap 'rm -f "$payload"' EXIT
-    echo '#{Base64.strict_encode(payload)}' | base64 -d > "$payload"
+    trap 'exit 1' HUP INT TERM
+    echo '#{Base64.strict_encode(payload)}' | base64 -d > "$payload" || { echo 'Could not write the command to a temporary file on this node, so it was not run.'; printf '\\n%s:%s\\n' '#{marker}' 1; exit 0; }
     #{sudo}bash "$payload" 2>&1
     printf '\\n%s:%s\\n' '#{marker}' "$?"
     SH
@@ -57,9 +63,16 @@ class Cluster::Run
 
   # Splits what `remote_shell` printed into the payload's output and its exit status. The marker
   # is random per run, so nothing the payload prints can pass for it.
+  #
+  # Scrubbed first: a payload may print bytes that are not UTF-8, and matching those raises. The
+  # marker need not be the last line either, because a process the payload left in the
+  # background can still print after it.
   def self.parse_outcome(raw : String, marker : String) : Outcome
-    if match = raw.match(/\n?#{Regex.escape(marker)}:(\d+)\s*\z/)
-      Outcome.new(match[1].to_i, match.pre_match.rstrip)
+    raw = raw.scrub
+
+    if match = raw.match(/(?:\A|\n)#{Regex.escape(marker)}:(\d+)[ \t\r]*(?:\n|\z)/)
+      output = [match.pre_match.rstrip, match.post_match.strip].reject(&.empty?).join("\n")
+      Outcome.new(match[1].to_i, output)
     else
       Outcome.new(nil, raw.rstrip)
     end
@@ -80,10 +93,10 @@ class Cluster::Run
     print_plan(instances, action_description, single: !instance_name.nil?)
     request_user_confirmation("#{confirmation_prompt} #{scope}", "#{action_type} execution cancelled.")
 
-    failed_count = execute_on_each_instance(instances, action_type, payload)
-    print_execution_summary(instances.size - failed_count, failed_count, instances.size) unless instance_name
+    failed = execute_on_each_instance(instances, action_type, payload)
+    print_execution_summary(instances.size, failed) unless instance_name
 
-    exit 1 if failed_count > 0
+    exit 1 unless failed.empty?
   end
 
   private def validate_payload_size(payload : String, action_type : String)
@@ -159,19 +172,24 @@ class Cluster::Run
     puts
   end
 
-  # Runs the payload on every instance at once and returns how many of them failed.
-  private def execute_on_each_instance(instances : Array(Hetzner::Instance), action_type : String, payload : String) : Int32
-    channel = Channel(Bool).new(instances.size)
+  # Runs the payload on every instance at once and returns the names of those it failed on.
+  private def execute_on_each_instance(instances : Array(Hetzner::Instance), action_type : String, payload : String) : Array(String)
+    channel = Channel({String, Bool}).new(instances.size)
 
     instances.each do |instance|
       spawn do
-        channel.send(execute_on_instance(instance, action_type, payload))
+        channel.send({instance.name, execute_on_instance(instance, action_type, payload)})
       end
     end
 
-    failed_count = 0
-    instances.size.times { failed_count += 1 unless channel.receive }
-    failed_count
+    failed = [] of String
+
+    instances.size.times do
+      name, success = channel.receive
+      failed << name unless success
+    end
+
+    failed.sort
   end
 
   private def execute_on_instance(instance : Hetzner::Instance, action_type : String, payload : String) : Bool
@@ -292,14 +310,17 @@ class Cluster::Run
     output_lines.each { |line| puts line }
   end
 
-  private def print_execution_summary(successful : Int32, failed : Int32, total : Int32)
+  private def print_execution_summary(total : Int32, failed : Array(String))
+    successful = total - failed.size
+
     puts
     puts "=" * 50
     puts "Execution Summary"
     puts "=" * 50
     puts "Total nodes:     #{total}"
     puts "Successful:      #{successful} #{successful_color(successful, total)}"
-    puts "Failed:          #{failed} #{failed_color(failed)}"
+    puts "Failed:          #{failed.size} #{failed_color(failed.size)}"
+    puts "Failed nodes:    #{failed.join(", ")}" unless failed.empty?
     puts "=" * 50
   end
 

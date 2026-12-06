@@ -104,6 +104,12 @@ describe Util::SSH do
     ssh.captured_only?(true).should be_false
   end
 
+  it "keeps it to the caller with DEBUG=true as well, which is when it used to be printed" do
+    SecretExposureSpec.with_fake_ssh_and_debug do
+      SecretExposureSpec::SSH.new("/nonexistent/test-key").captured_only?(false).should be_true
+    end
+  end
+
   it "does not ask the ssh client for its debug log with DEBUG=true: that log has the command in it" do
     SecretExposureSpec.with_fake_ssh_and_debug do
       ssh = SecretExposureSpec::SSH.new("/nonexistent/test-key")

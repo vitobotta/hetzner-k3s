@@ -113,19 +113,6 @@ describe Cluster::Upgrade do
       YAML.parse(plan)["spec"]["tolerations"].as_a.map(&.as_h.transform_keys(&.as_s).transform_values(&.as_s)).should eq([{"operator" => "Exists"}])
     end
   end
-
-  it "counts workers by role, not by name" do
-    nodes = <<-TEXT
-    c-master1                 map[kubernetes.io/hostname:c-master1 node-role.kubernetes.io/control-plane:true node-role.kubernetes.io/master:true]
-    c-pool-master-db-worker1  map[kubernetes.io/hostname:c-pool-master-db-worker1]
-    c-pool-web-worker1        map[kubernetes.io/hostname:c-pool-web-worker1]
-
-    TEXT
-
-    Cluster::Upgrade.worker_count(nodes).should eq(2)
-    Cluster::Upgrade.worker_count("c-master1  map[node-role.kubernetes.io/control-plane:true]\n").should eq(0)
-    Cluster::Upgrade.worker_count("").should eq(0)
-  end
 end
 
 describe Kubernetes::Worker::Setup do

@@ -70,11 +70,11 @@ class Kubernetes::KubeconfigManager
   end
 
   # Created with the mode rather than tightened afterwards, so the cluster admin key is never
-  # readable by other users of this machine, not even while the file is being written. The chmod
-  # covers a file that already existed with a looser mode.
+  # readable by other users of this machine, not even while the file is being written. A file
+  # that already existed keeps its mode when it is opened, so that one is tightened first.
   private def write_private(path : String, content : String) : String
+    File.chmod(path, 0o600) if File.exists?(path)
     File.write(path, content, perm: 0o600)
-    File.chmod(path, 0o600)
     path
   end
 

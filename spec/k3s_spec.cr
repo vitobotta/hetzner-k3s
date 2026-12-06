@@ -67,7 +67,7 @@ describe "K3s.agreed_token" do
     end
 
     error.message.to_s.should contain("Could not read the k3s token from routing-test-master1 (connection refused)")
-    error.message.to_s.should contain("Nothing was changed")
+    error.message.to_s.should contain("k3s was left as it is on every node")
   end
 
   it "refuses a token that would break out of the quotes it is rendered into" do
