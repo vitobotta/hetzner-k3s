@@ -18,10 +18,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: 3.x
-
-      - run: pip install mkdocs-material
-
-      - run: mkdocs build --strict
+      # The image of mkdocs-material 9.8.2, the version in the dev container, by digest: the
+      # check then runs the same build every time, with nothing installed from an index.
+      - run: docker run --rm -v "$PWD:/docs" squidfunk/mkdocs-material@sha256:fd13d78a4b1da637405c0336c9f0a4e0594b59271df106bd9cd64cae56cd1f38 build --strict
