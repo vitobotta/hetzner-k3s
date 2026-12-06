@@ -8,6 +8,12 @@
 
 ---
 
+!!! warning "Independent and unofficial"
+
+    hetzner-k3s is a community open source project. It is not affiliated with, endorsed by, sponsored by, or supported by Hetzner Online GmbH. It only uses Hetzner's public API and infrastructure, so you need your own Hetzner Cloud account - that account is the only connection between this project and Hetzner.
+
+---
+
 !!! tip "❤️ Support This Project"
 
     hetzner-k3s is maintained by a single developer. If it saves you time or money, please consider sponsoring its continued development.

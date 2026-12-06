@@ -30,6 +30,12 @@
   <a href="https://hetzner-k3s.com/"><strong>hetzner-k3s.com</strong></a>
 </p>
 
+---
+
+> **Independent and unofficial.** hetzner-k3s is a community open source project. It is not affiliated with, endorsed by, sponsored by, or supported by Hetzner Online GmbH. It only uses Hetzner's public API and infrastructure, so you need your own Hetzner Cloud account - that account is the only connection between this project and Hetzner.
+
+---
+
 ## Table of Contents
 
 - [Why hetzner-k3s?](#why-hetzner-k3s)
@@ -340,6 +346,8 @@ Everyone interacting in this project is expected to follow the [code of conduct]
 ## License
 
 Open source under the [MIT License](https://github.com/vitobotta/hetzner-k3s/blob/main/LICENSE.txt).
+
+**Not affiliated with Hetzner.** hetzner-k3s is an independent, community-run open source project, not a Hetzner product or service. Hetzner Online GmbH does not develop, endorse, sponsor, or support it. "Hetzner" and "Hetzner Cloud" are trademarks of Hetzner Online GmbH, used here only to describe the infrastructure this tool works with.
 
 ---
 

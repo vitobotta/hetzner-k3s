@@ -1,5 +1,5 @@
-site_name: hetzner-k3s documentation
-site_description: The easiest and fastest way to create production-ready Kubernetes clusters on Hetzner Cloud
+site_name: hetzner-k3s documentation (unofficial)
+site_description: Unofficial, independent open source CLI that creates production-ready Kubernetes clusters on Hetzner Cloud. Not affiliated with Hetzner Online GmbH.
 repo_name: vitobotta/hetzner-k3s
 repo_url: https://github.com/vitobotta/hetzner-k3s
 theme:
@@ -20,6 +20,8 @@ theme:
   logo: https://github.com/vitobotta/hetzner-k3s/raw/main/logo-v2.png
   palette:
     scheme: default
+copyright: >
+  Not affiliated with Hetzner. hetzner-k3s is an independent, community-run open source project and not a Hetzner product or service. Hetzner Online GmbH does not develop, endorse, sponsor or support it. "Hetzner" and "Hetzner Cloud" are trademarks of Hetzner Online GmbH, used here only to describe the infrastructure this tool works with.
 plugins:
   - search
 markdown_extensions:
