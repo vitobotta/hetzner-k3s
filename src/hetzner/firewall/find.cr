@@ -9,13 +9,15 @@ class Hetzner::Firewall::Find
   def initialize(@hetzner_client, @firewall_name)
   end
 
+  # Asked for by name: the unfiltered list is paginated, so a resource past its first page
+  # looked absent, and was then created a second time or reported as already deleted.
   def run
     fetch_firewalls.find { |firewall| firewall.name == firewall_name }
   end
 
   private def fetch_firewalls
     Retriable.retry(max_attempts: 10, backoff: false, base_interval: 5.seconds) do
-      success, response = hetzner_client.get("/firewalls")
+      success, response = hetzner_client.get("/firewalls", {:name => firewall_name})
 
       if success
         FirewallsList.from_json(response).firewalls

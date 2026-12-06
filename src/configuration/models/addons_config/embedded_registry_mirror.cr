@@ -1,11 +1,15 @@
+require "../../unknown_keys"
+
 module Configuration
   module Models
     module AddonsConfig
       class EmbeddedRegistryMirror
         include YAML::Serializable
         include YAML::Serializable::Unmapped
+        include Configuration::UnknownKeys
 
-        getter enabled : Bool
+        # Defaulted so a block that only sets another key works, instead of failing to parse.
+        getter enabled : Bool = true
         getter private_registry_config : String = <<-YAML
           mirrors:
             "*":

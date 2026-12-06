@@ -10,7 +10,28 @@ on:
       - "assets/**"
   pull_request:
 
+# Nothing here writes to the repository, and the build runs third-party actions.
+permissions:
+  contents: read
+
 jobs:
+  # The offline suite: no token, no network, a few seconds. `release.yml` calls this workflow, so
+  # a failing spec stops a release as well.
+  spec:
+    name: Specs
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1
+        with:
+          crystal: 1.20.2
+
+      - run: shards install
+
+      - run: crystal spec
+
   build:
     name: Build binary - ${{ matrix.binary_os_suffix }}-${{ matrix.binary_arch_suffix }}
     strategy:
@@ -44,7 +65,7 @@ jobs:
         with:
           set-safe-directory: '/home/runner/work/hetzner-k3s/hetzner-k3s'
 
-      - uses: crystal-lang/install-crystal@v1
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1
         with:
           crystal: 1.20.2
 

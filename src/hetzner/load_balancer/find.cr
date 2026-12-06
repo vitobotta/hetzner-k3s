@@ -9,13 +9,15 @@ class Hetzner::LoadBalancer::Find
   def initialize(@hetzner_client, @load_balancer_name)
   end
 
+  # Asked for by name: the unfiltered list is paginated, so a resource past its first page
+  # looked absent, and was then created a second time or reported as already deleted.
   def run
     fetch_load_balancers.find { |load_balancer| load_balancer.name == load_balancer_name }
   end
 
   private def fetch_load_balancers
     Retriable.retry(max_attempts: 10, backoff: false, base_interval: 5.seconds) do
-      success, response = hetzner_client.get("/load_balancers")
+      success, response = hetzner_client.get("/load_balancers", {:name => load_balancer_name})
 
       if success
         LoadBalancersList.from_json(response).load_balancers

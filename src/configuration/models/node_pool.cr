@@ -4,9 +4,12 @@ require "./node_pool_config/label"
 require "./node_pool_config/taint"
 require "./node_pool_config/autoscaling"
 require "./external_config"
+require "../unknown_keys"
 
 abstract class Configuration::Models::NodePool
   include YAML::Serializable
+  include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   property name : String?
   property legacy_instance_type : String = ""

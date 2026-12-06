@@ -13,11 +13,12 @@ private class FakeInstanceClient < Hetzner::Client
   end
 
   property public_ip : String? = "192.0.2.10"
+  property labels = {"cluster" => "routing-test"}
 
   def get(path, params : Hash = {} of Symbol => String | Bool | Nil)
     private_net = attached ? %(, "private_net": [{"ip": "10.0.0.9"}]) : ""
     public_net = public_ip ? %({"ipv4": {"ip": "#{public_ip}"}}) : "{}"
-    {true, %({"servers": [{"id": 1, "name": "routing-test-worker1", "status": "#{status}", "public_net": #{public_net}#{private_net}}]})}
+    {true, %({"servers": [{"id": 1, "name": "routing-test-worker1", "status": "#{status}", "labels": #{labels.to_json}, "public_net": #{public_net}#{private_net}}]})}
   end
 
   def post(path, params = {} of Symbol => String | Bool | Nil)
@@ -133,6 +134,16 @@ describe "instance readiness" do
       probe.readiness_timeout = 5.milliseconds
 
       expect_raises(Exception, "did not become ready within") { probe.ready_now }
+    end
+  end
+
+  it "refuses to adopt a server that shares the name but is not labelled as part of the cluster" do
+    RoutingSpec.with_loader(RoutingSpec.config(true)) do |loader|
+      probe = create_probe(loader)
+      probe.fake_client.status = "running"
+      probe.fake_client.labels = {"cluster" => "another"}
+
+      expect_raises(Exception, "is not labelled as part of the routing-test cluster") { probe.ready_now }
     end
   end
 

@@ -9,13 +9,15 @@ class Hetzner::Network::Find
   def initialize(@hetzner_client, @network_name)
   end
 
+  # Asked for by name: the unfiltered list is paginated, so a resource past its first page
+  # looked absent, and was then created a second time or reported as already deleted.
   def run
     fetch_networks.find { |network| network.name == network_name }
   end
 
   private def fetch_networks
     Retriable.retry(max_attempts: 10, backoff: false, base_interval: 5.seconds) do
-      success, response = hetzner_client.get("/networks")
+      success, response = hetzner_client.get("/networks", {:name => network_name})
 
       if success
         NetworksList.from_json(response).networks

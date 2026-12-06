@@ -23,7 +23,7 @@ done
 ```
 - [ ] Convert the config file to the new format. You can find guidance [here](https://github.com/vitobotta/hetzner-k3s/releases/tag/v2.0.0) for the initial v2.0.0 release. Make sure you read all the following release notes to apply any other changes to the config format introduced by newer versions of the tool, until the very latest release.
 - [ ] Remove or comment out empty node pools from the config file.
-- [ ] Set `embedded_registry_mirror`.`enabled` to `false` if necessary, depending on the current version of k3s (refer to [this documentation](https://docs.k3s.io/installation/registry-mirror)).
+- [ ] Set `addons`.`embedded_registry_mirror`.`enabled` to `false` if necessary, depending on the current version of k3s (refer to [this documentation](https://docs.k3s.io/installation/registry-mirror)).
 - [ ] Add `legacy_instance_type` to **ALL** node pools, including both masters and workers. Set it to the current instance type for each node pool, even if it’s now deprecated.  **This step is critical for the migration**.
 - [ ] Set `instance` type for all the node pools to supported instance types, if your current ones have been deprecated by Hetzner. This is important to replace the existing nodes with new ones based on supported instance types.
 - [ ] Run the `create` command **using the latest version of hetzner-k3s and the new config file**.
@@ -87,4 +87,4 @@ Once all the existing nodes in the pool have been rotated:
 
 - [ ] Remove the `legacy_instance_type` setting from both master and worker node pools.
 - [ ] Rerun the `create` command once more to double-check everything.
-- [ ] Optionally, convert the currently zonal cluster to a regional one with masters in different locations (see [this guide](Upgrading_a_cluster_from_1x_to_2x.md)).
+- [ ] Optionally, convert the currently zonal cluster to a regional one with masters in different locations (see [this guide](Masters_in_different_locations.md)).

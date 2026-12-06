@@ -120,10 +120,10 @@ class Kubernetes::Worker::ExternalSetup
 
   private def node_initialized?(ssh, instance, port, use_sudo) : Bool
     check = sudo_command("grep -qx true /etc/initialized 2>/dev/null && systemctl is-active --quiet k3s-agent && echo yes || echo no", use_sudo)
-    output = ssh.run(instance, port, check, false, print_output: false).strip
-    output == "yes"
-  rescue
-    false
+    # The command answers "no" itself, so an error here is a connection that failed, and that
+    # must not read as "not initialised": the setup that follows renames the host, installs
+    # packages and runs the pre and post commands again on a node that is in service.
+    ssh.run(instance, port, check, false, print_output: false).strip == "yes"
   end
 
   private def sync_robot_hostname(node, pool, hostname) : Nil

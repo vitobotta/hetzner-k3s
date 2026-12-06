@@ -61,7 +61,7 @@ class Kubernetes::Installer
   private getter masters : Array(Hetzner::Instance) = [] of Hetzner::Instance
   private getter first_master_instance : Hetzner::Instance?
 
-  def run(masters_installation_queue_channel, workers_installation_queue_channel, completed_channel, master_count, worker_count)
+  def run(masters_installation_queue_channel, workers_installation_queue_channel, master_count, worker_count)
     ensure_kubectl_is_installed!
 
     @masters, @first_master_instance = @control_plane_setup.set_up_control_plane(masters_installation_queue_channel, master_count, load_balancer)

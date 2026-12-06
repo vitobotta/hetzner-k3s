@@ -25,7 +25,7 @@ hetzner-k3s run --config cluster.yaml --command "sudo apt update && sudo apt upg
 Execute a single command on a specific instance:
 
 ```bash
-hetzner-k3s run --config cluster.yaml --command "hostname" --instance "worker-node-1"
+hetzner-k3s run --config cluster.yaml --command "hostname" --instance "my-cluster-pool-workers-worker1"
 ```
 
 ### 2. Running Scripts
@@ -39,16 +39,22 @@ hetzner-k3s run --config cluster.yaml --script fix-ssh.sh
 Execute a script file on a specific instance:
 
 ```bash
-hetzner-k3s run --config cluster.yaml --script fix-ssh.sh --instance "master-node-1"
+hetzner-k3s run --config cluster.yaml --script fix-ssh.sh --instance "my-cluster-master1"
 ```
 
 ## Option Parameters
 
 - `--command`: The shell command to execute
 - `--script`: The path to a script file to execute
-- `--instance`: The name of a specific instance to run the command/script on (if not specified, runs on all instances)
+- `--instance`: The full name of a specific instance to run the command/script on, as shown by `kubectl get nodes` (if not specified, runs on all instances)
 
 **Note**: You must specify exactly one of either `--command` or `--script`.
+
+## Exit Status
+
+`run` exits with status 0 when the command or script succeeded on every node. If it failed on a node, or a node could not be reached, the summary at the end names those nodes and the exit status is 1, so a pipeline can rely on it. Any answer other than `continue` at the prompt cancels the run before anything is executed, and that ends with status 0 as well. The output of each node is printed in one piece, under the name of the node.
+
+A script is copied to a temporary file on the node, run from there and then removed. It can be up to 90 KB, and so can a command.
 
 ## Examples
 
@@ -61,7 +67,7 @@ hetzner-k3s run --config my-cluster.yaml --command "uname -a && df -h"
 ### Example 2: Update packages on a specific worker node
 
 ```bash
-hetzner-k3s run --config my-cluster.yaml --command "sudo apt update && sudo apt list --upgradable" --instance worker-1
+hetzner-k3s run --config my-cluster.yaml --command "sudo apt update && sudo apt list --upgradable" --instance my-cluster-pool-workers-worker1
 ```
 
 ### Example 3: Run the SSH fix script on all nodes
@@ -73,7 +79,7 @@ hetzner-k3s run --config my-cluster.yaml --script fix-ssh.sh
 ### Example 4: Run a custom maintenance script on master node only
 
 ```bash
-hetzner-k3s run --config my-cluster.yaml --script maintenance.sh --instance master-1
+hetzner-k3s run --config my-cluster.yaml --script maintenance.sh --instance my-cluster-master1
 ```
 
 ## How It Works
@@ -90,11 +96,10 @@ When using `--command`, hetzner-k3s:
 
 When using `--script`, hetzner-k3s:
 1. Validates the script file exists and is readable
-2. Uploads the script to `/tmp/<script-name>` on each instance
-3. Makes the script executable
-4. Executes the script
-5. Captures and displays the output
-6. Automatically cleans up by removing the uploaded script file
+2. Copies the script to a temporary file on each instance. `mktemp` picks the name, so `$0` in the script is not the name of your file
+3. Runs it with `bash`
+4. Captures and displays the output
+5. Removes the temporary file, whether the script succeeded or not
 
 ### Parallel Execution
 
@@ -148,7 +153,7 @@ Command completed successfully
 
 - Commands and scripts are executed with the permissions of the SSH user
 - Use `sudo` within commands/scripts when root privileges are required
-- Scripts are uploaded to `/tmp/` and executed from there, then automatically cleaned up
+- Scripts are copied to a temporary file that only the SSH user can read, run from there, and removed afterwards
 - Ensure your script files have appropriate permissions and are secure
 
 ## Use Cases

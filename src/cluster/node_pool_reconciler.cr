@@ -19,12 +19,6 @@ class Cluster::NodePoolReconciler
 
   NODE_GROUP_LABEL = "hcloud/node-group"
 
-  # The API paginates, so an unpaged read would quietly under-report on a large cluster and leave
-  # nodes behind that the config no longer has.
-  PAGE_SIZE = 50
-
-  MAX_PAGES = 40
-
   getter errors : Array(String) = [] of String
 
   @instances : Array(NamedTuple(name: String, autoscaled: Bool))?
@@ -100,7 +94,19 @@ class Cluster::NodePoolReconciler
         node_without_server?(name)
     end
 
-    candidates.sort
+    masters, removable = candidates.partition { |name| master_name?(name) }
+    masters.sort.each do |name|
+      log_line "#{name} is a master the configuration no longer renders. Masters are never removed here: taking one out of an etcd cluster is not a drain and a delete."
+    end
+
+    removable.sort
+  end
+
+  # A master is recognised by what it is, not by still being in the configuration: lowering
+  # `masters_pool.instance_count`, or changing the instance type with it in the name, drops
+  # masters from the expected names, and draining and deleting two of three loses etcd quorum.
+  private def master_name?(name : String) : Bool
+    name.matches?(/\A#{Regex.escape(settings.cluster_name)}(-[a-z\d]+)?-master\d+\z/)
   end
 
   # A node object can outlive its server, and an autoscaled one takes its pool name as a prefix.
@@ -185,28 +191,14 @@ class Cluster::NodePoolReconciler
     flags.map { |name, autoscaled| {name: name, autoscaled: autoscaled} }
   end
 
+  # Every page: an unpaged read would quietly under-report on a large cluster and leave nodes
+  # behind that the config no longer has.
   private def server_names(label_selector : String) : Array(String)
-    names = [] of String
-    page = 1
-
-    MAX_PAGES.times do
-      success, response = hetzner_client.get("/servers", {:label_selector => label_selector, :page => page.to_s, :per_page => PAGE_SIZE.to_s})
-      raise "Failed to list servers (#{label_selector}): #{response}" unless success
-
-      body = JSON.parse(response)
-      body["servers"].as_a.each { |server| names << server["name"].as_s }
-
-      next_page = body["meta"]?.try(&.["pagination"]?).try(&.["next_page"]?).try(&.as_i64?)
-      break unless next_page
-
-      page = next_page.to_i
-    end
-
-    names
+    hetzner_client.get_all("/servers", "servers", {:label_selector => label_selector}).map(&.["name"].as_s)
   end
 
   private def node_group_name(pool : Configuration::Models::WorkerNodePool) : String
-    pool.include_cluster_name_as_prefix ? "#{settings.cluster_name}-#{pool.name}" : pool.name.to_s
+    settings.autoscaler_node_group_name(pool)
   end
 
   private def confirmed? : Bool

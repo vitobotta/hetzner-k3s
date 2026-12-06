@@ -1,8 +1,10 @@
 require "./cilium_connectivity_check"
+require "../../../unknown_keys"
 
 class Configuration::Models::NetworkingConfig::CNIConfig::Cilium
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   DEFAULT_ROUTING_MODE    = "tunnel"
   DEFAULT_ENCRYPTION_TYPE = "wireguard"

@@ -32,7 +32,7 @@ networking:
     ssh:
       - 0.0.0.0/0
     api:
-      - 10.0.0.0/16  # Restrict to private network
+      - 10.0.0.0/16  # Restrict to private network. Run hetzner-k3s from inside it, or pass --skip-current-ip-validation
   public_network:
     ipv4: true
     ipv6: true
@@ -47,7 +47,9 @@ networking:
 masters_pool:
   instance_type: cpx22
   instance_count: 3  # For HA
-  locations:
+  locations: # One per master
+    - nbg1
+    - nbg1
     - nbg1
 
 worker_node_pools:
@@ -143,11 +145,10 @@ networking:
     enabled: true
     encryption: true  # Enable encryption for public network
     mode: cilium  # Better for large scale deployments
-
-# Larger cluster CIDR ranges
-cluster_cidr: 10.244.0.0/15  # Larger range for more pods
-service_cidr: 10.96.0.0/16   # Larger range for more services
-cluster_dns: 10.96.0.10
+  # Larger cluster CIDR ranges. These belong under `networking`: at the top level they are ignored.
+  cluster_cidr: 10.244.0.0/15  # Larger range for more pods
+  service_cidr: 10.96.0.0/16   # Larger range for more services
+  cluster_dns: 10.96.0.10
 
 datastore:
   mode: etcd  # or external for very large clusters
@@ -293,11 +294,12 @@ In v2.0.0, there's a new option to enable the `embedded registry mirror` in k3s.
 
 **Configuration:**
 ```yaml
-embedded_registry_mirror:
-  enabled: true
+addons:
+  embedded_registry_mirror:
+    enabled: true
 ```
 
-> **Note**: Ensure your k3s version supports this feature before enabling.
+> **Note**: This is the default. Set it to `false` if your k3s version does not support the feature.
 
 ### Storage Selection
 

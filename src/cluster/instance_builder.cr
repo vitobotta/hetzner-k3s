@@ -47,7 +47,8 @@ class Cluster::InstanceBuilder
       additional_post_k3s_commands: additional_post_k3s_commands,
       location: location,
       grow_root_partition_automatically: grow_root_partition_automatically,
-      placement_group: placement_group
+      placement_group: placement_group,
+      role: "master"
     )
   end
 
@@ -80,7 +81,8 @@ class Cluster::InstanceBuilder
       additional_pre_k3s_commands: additional_pre_k3s_commands,
       additional_post_k3s_commands: additional_post_k3s_commands,
       grow_root_partition_automatically: grow_root_partition_automatically,
-      placement_group: placement_group
+      placement_group: placement_group,
+      role: "worker"
     )
   end
 

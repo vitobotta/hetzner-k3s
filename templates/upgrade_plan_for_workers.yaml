@@ -10,13 +10,12 @@ spec:
   version: {{ new_k3s_version }}
   nodeSelector:
     matchExpressions:
-      - {key: node-role.kubernetes.io/master, operator: NotIn, values: ["true"]}
-    matchExpressions:
       - {key: node-role.kubernetes.io/control-plane, operator: NotIn, values: ["true"]}
   serviceAccountName: system-upgrade
+  # Every taint: the upgrade job is bound to one node, and a pool taint with the NoExecute
+  # effect, which this did not tolerate, kept it from ever being scheduled there.
   tolerations:
-  - {key: '', effect: NoSchedule, operator: Exists, value: ''}
-  - {key: "CriticalAddonsOnly", effect: "NoExecute", operator: "Equal", value: "true"}
+  - operator: "Exists"
   prepare:
     image: rancher/k3s-upgrade
     args: ["prepare", "k3s-server"]

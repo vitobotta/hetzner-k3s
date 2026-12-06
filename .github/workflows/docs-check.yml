@@ -1,0 +1,23 @@
+name: Docs check
+
+# Builds the docs site on pull requests, so that a broken link or navigation entry is found
+# before it is merged and published.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/docs-check.yml"
+      - "docs/**/*"
+      - "mkdocs.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image of mkdocs-material 9.8.2, the version in the dev container, by digest: the
+      # check then runs the same build every time, with nothing installed from an index.
+      - run: docker run --rm -v "$PWD:/docs" squidfunk/mkdocs-material@sha256:fd13d78a4b1da637405c0336c9f0a4e0594b59271df106bd9cd64cae56cd1f38 build --strict

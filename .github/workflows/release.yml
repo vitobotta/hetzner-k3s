@@ -5,14 +5,42 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
 jobs:
+  # A tag that does not match the version in the source would publish binaries that report
+  # another version, and the update check would then nag on every run.
+  version:
+    name: Tag matches VERSION
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare the tag with VERSION in src/hetzner-k3s.cr
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          expected="${TAG#v}"
+          actual=$(sed -n 's/^ *VERSION *= *"\([^"]*\)".*/\1/p' src/hetzner-k3s.cr | head -n 1)
+
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Tag $TAG does not match VERSION \"$actual\" in src/hetzner-k3s.cr"
+            exit 1
+          fi
+
   build:
+    needs: version
     uses: ./.github/workflows/ci.yaml
 
   publish:
     name: Publish GitHub Release Assets
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: write
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ github.ref_name }}
@@ -49,6 +77,14 @@ jobs:
           done
 
           echo "All required hetzner-k3s binaries (${expected_binaries[@]}) were resolved, proceeding!"
+
+      - name: Write Checksums
+        run: |
+          set -euo pipefail
+
+          # The name matches the upload pattern below, so the file is published with the binaries.
+          sha256sum hetzner-k3s-macos-arm64 hetzner-k3s-macos-amd64 hetzner-k3s-linux-arm64 hetzner-k3s-linux-amd64 > hetzner-k3s-checksums.txt
+          cat hetzner-k3s-checksums.txt
 
       - name: Upload Binaries to GitHub Release
         uses: svenstaro/upload-release-action@v2

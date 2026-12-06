@@ -5,6 +5,7 @@ class Kubernetes::Script::LabelsAndTaintsGenerator
   EXTERNAL_NODE_LABEL          = "hetzner-k3s.io/external"
   EXTERNAL_NODE_PROVIDER_LABEL = "hetzner-k3s.io/external-provider"
   EXCLUDE_FROM_LB_LABEL        = "node.kubernetes.io/exclude-from-external-load-balancers"
+  DEFAULT_TAINT_EFFECT         = "NoSchedule"
 
   def self.build_labels(label_collection, automatic_labels = [] of Tuple(String, String))
     labels = label_collection.compact_map do |label|
@@ -32,6 +33,18 @@ class Kubernetes::Script::LabelsAndTaintsGenerator
     Crinja::SafeString.new(result)
   end
 
+  # The taints of a pool as key, value and effect, the way its nodes register with them.
+  def self.taint_triples(taint_collection) : Array(Tuple(String, String, String))
+    taint_collection.compact_map do |taint|
+      key = taint.key
+      value = taint.value
+      next if key.nil? || value.nil?
+
+      parts = value.split(":")
+      {key, parts[0], parts.size > 1 ? parts[1] : DEFAULT_TAINT_EFFECT}
+    end
+  end
+
   def self.labels_and_taints(settings, pool)
     pool = pool.not_nil!
     labels = build_labels(pool.labels, automatic_labels(pool))
@@ -39,6 +52,7 @@ class Kubernetes::Script::LabelsAndTaintsGenerator
     result = " #{labels} #{taints} "
     Crinja::SafeString.new(result)
   end
+
   private def self.automatic_labels(pool) : Array(Tuple(String, String))
     return [] of Tuple(String, String) unless pool.external?
 
@@ -59,7 +73,7 @@ class Kubernetes::Script::LabelsAndTaintsGenerator
     key = escape(taint.key.not_nil!)
     parts = taint.value.not_nil!.split(":")
     value = escape(parts[0])
-    effect = parts.size > 1 ? parts[1] : "NoSchedule"
+    effect = parts.size > 1 ? parts[1] : DEFAULT_TAINT_EFFECT
     {key, value, effect}
   end
 

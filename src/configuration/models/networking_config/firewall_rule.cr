@@ -1,6 +1,9 @@
+require "../../unknown_keys"
+
 class Configuration::Models::NetworkingConfig::FirewallRule
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   # Optional human-readable description for the rule (used in Hetzner firewall description field)
   getter description : String? = nil

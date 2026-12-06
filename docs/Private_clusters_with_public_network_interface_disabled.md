@@ -43,20 +43,22 @@ Replace `10.0.0.0/16` with your actual subnet if it's different. Also, make sure
 - [ ] Edit the configuration file for your cluster and set both `ipv4` and `ipv6` to `false`, reference the existing private network you have already created, and set `ssh.use_private_ip` to `true` so `create` connects to the nodes over the private network:
 
 ```yaml
+networking:
   ssh:
     use_private_ip: true
   public_network:
     ipv4: false
     ipv6: false
   private_network:
-    enabled : true
+    enabled: true
     subnet: 10.0.0.0/16
     existing_network_name: "<name of your private network>"
 ```
 
-Also configure the allowed networks:
+Also configure the allowed networks, in the same `networking` section:
 
 ```yaml
+networking:
   allowed_networks:
     ssh:
       - 0.0.0.0/0

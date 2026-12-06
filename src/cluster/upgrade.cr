@@ -24,6 +24,14 @@ class Cluster::Upgrade
   def initialize(@configuration, @skip_version_question : Bool = false)
   end
 
+  def self.masters_plan(new_k3s_version : String?) : String
+    Crinja.render(UPGRADE_PLAN_MANIFEST_FOR_MASTERS, {new_k3s_version: new_k3s_version})
+  end
+
+  def self.workers_plan(new_k3s_version : String?, concurrency : Int) : String
+    Crinja.render(UPGRADE_PLAN_MANIFEST_FOR_WORKERS, {new_k3s_version: new_k3s_version, worker_upgrade_concurrency: concurrency})
+  end
+
   # One instance for the check and the write, so a cluster found unreachable is not waited on twice.
   private getter version_record : Kubernetes::CliVersionRecord do
     Kubernetes::CliVersionRecord.new(configuration)
@@ -35,8 +43,13 @@ class Cluster::Upgrade
     print "Please enter the cluster name to confirm that you want to upgrade it: "
     input = gets
 
-    unless input.try(&.strip) == settings.cluster_name
-      puts "Cluster name '#{input.try(&.strip)}' does not match '#{settings.cluster_name}'. Aborting upgrade."
+    if input.nil?
+      puts "\nNo input to confirm the upgrade with. Type the cluster name at the prompt, or pipe it in."
+      exit 1
+    end
+
+    unless input.strip == settings.cluster_name
+      puts "Cluster name '#{input.strip}' does not match '#{settings.cluster_name}'. Aborting upgrade."
       exit 1
     end
 
@@ -59,14 +72,7 @@ class Cluster::Upgrade
   end
 
   private def masters_upgrade_manifest
-    Crinja.render(UPGRADE_PLAN_MANIFEST_FOR_MASTERS, {
-      new_k3s_version: new_k3s_version,
-    })
-  end
-
-  private def workers_count
-    result = run_shell_command("kubectl get nodes | grep -v master | tail -n +2", configuration.kubeconfig_path, settings.hetzner_token, print_output: false)
-    result.output.split("\n").size
+    self.class.masters_plan(new_k3s_version)
   end
 
   private def create_upgrade_plan_for_controlplane
@@ -75,15 +81,13 @@ class Cluster::Upgrade
   end
 
   private def workers_upgrade_manifest
-    Crinja.render(UPGRADE_PLAN_MANIFEST_FOR_WORKERS, {
-      new_k3s_version:            new_k3s_version,
-      worker_upgrade_concurrency: settings.k3s_upgrade_concurrency,
-    })
+    self.class.workers_plan(new_k3s_version, settings.k3s_upgrade_concurrency)
   end
 
+  # Applied whether or not the cluster has workers at this moment. The plan stays in the cluster
+  # and the controller applies it to any worker that joins later: skipping it would leave the
+  # plan of an earlier upgrade in place, naming an older version than the masters now run.
   private def create_upgrade_plan_for_workers
-    return if workers_count.zero?
-
     command = "kubectl apply -f - <<-EOF\n#{workers_upgrade_manifest.strip}\nEOF"
     run_shell_command command, configuration.kubeconfig_path, settings.hetzner_token, error_message: "Failed to create upgrade plan for workers"
   end

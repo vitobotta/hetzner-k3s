@@ -54,16 +54,29 @@ class Kubernetes::ControlPlane::Setup
     additional_masters = masters - [first_master]
     return if additional_masters.empty?
 
-    masters_ready_channel = Channel(Hetzner::Instance).new
+    # Each fiber reports its outcome: a master whose setup raises would otherwise leave the
+    # receive below waiting forever.
+    outcomes = Channel(String?).new(additional_masters.size)
 
     additional_masters.each do |master|
       spawn do
-        deploy_to_master(master, masters, first_master, load_balancer)
-        masters_ready_channel.send(master)
+        begin
+          deploy_to_master(master, masters, first_master, load_balancer)
+          outcomes.send(nil)
+        rescue ex : Exception
+          outcomes.send("#{master.name}: #{ex.message}")
+        end
       end
     end
 
-    additional_masters.size.times { masters_ready_channel.receive }
+    failures = Array(String).new
+    additional_masters.size.times do
+      if failure = outcomes.receive
+        failures << failure
+      end
+    end
+
+    raise "could not set up #{failures.join("; ")}" unless failures.empty?
   end
 
   private def deploy_to_master(instance : Hetzner::Instance, masters : Array(Hetzner::Instance), first_master : Hetzner::Instance, load_balancer)

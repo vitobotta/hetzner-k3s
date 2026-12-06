@@ -1,5 +1,29 @@
 # Important Upgrade Notes
 
+## Failures Are Reported, and a Review of the Whole Tool - Sunday, December 6, 2026
+
+This release changes no configuration format. It changes how the commands end, and a few things they do on a cluster that already exists.
+
+Exit status. `create` used to wait forever if a server did not come up or a node failed its setup; it now names the node and exits with status 1. A request that Hetzner refuses for the moment, such as a server type that is sold out or a project limit, is still retried without end, with one line per attempt. `run` used to exit with 0 whatever the nodes answered; a command that fails on any node now makes it exit with 1. `delete` exits with 1 if a server could not be deleted, and also if there is no terminal to type the cluster name on and `--force` was not passed. A pipeline that ignored these failures now sees them.
+
+Servers are deleted, and adopted by `create`, only when their labels say they belong to the cluster. `create` has set the `cluster` label on every server since version 1.0, so this changes nothing for the servers the tool created. Servers the autoscaler created carry the label of their node group instead. `delete` recognises them by the autoscaled pools of the configuration, and by asking Kubernetes which server each node runs on, so the servers of a pool you removed from the file are deleted too as long as the API answers. A server that is left alone is named again at the end of `delete`. A server created by hand and given the name of a node is no longer treated as that node: `create` stops and says so.
+
+The firewall. With a private network, `use_local_firewall: true` used to switch the Hetzner firewall off while the local firewall is never installed in that setup, which left the nodes with no firewall. The next `create` on such a cluster creates the Hetzner firewall and says why. It allows SSH and the API from `allowed_networks`, ICMP, the node ports if those are enabled, and the private network, so add anything else you serve on a public address to `custom_firewall_rules` before that `create`. Autoscaled nodes that exist already are not covered by it, and new ones only once the autoscaler pod has restarted (`kubectl -n kube-system rollout restart deployment cluster-autoscaler`), because the autoscaler looks the firewall up when it starts. If a Hetzner firewall is not what you want, set `use_hetzner_firewall: false` explicitly. Without a private network, the Hetzner firewall rule for WireGuard now opens the UDP port; it used to open the TCP port, which WireGuard does not use.
+
+Things the next `create` or `upgrade` changes on an existing cluster:
+
+- A cluster whose `datastore.etcd` block does not set `snapshot_schedule_cron` got the value `0.hourly`, which is not a schedule, so no snapshot was ever taken. It now gets `0 * * * *`. The k3s arguments of the masters change with it, so the next `create` restarts k3s on every master, as it does after any change to its arguments: the first master alone, then the others together. On a cluster with three masters the API does not answer for a moment while etcd gets its quorum back; workloads keep running. Set `snapshot_schedule_cron` yourself to choose another schedule.
+- An S3 endpoint written as a URL with a port (`https://minio.example.com:9000`) lost the port. It is kept now, which changes the arguments and restarts k3s on the masters in the same way.
+- A command in `additional_pre_k3s_commands` or `additional_post_k3s_commands` that has ` #` in it reaches the node whole. YAML used to cut it off there as a comment. The cloud-init of autoscaled nodes changes with it, so the autoscaler pod restarts once.
+- The upgrade plans tolerate every taint, so `upgrade` also reaches pools with a `NoExecute` taint and masters with a taint of their own. The System Upgrade Controller, which creates the upgrade job of each node and runs on a master, now tolerates the taints of `masters_pool.taints` too. With such a taint it could not be scheduled, and `upgrade` then upgraded no node at all without reporting an error. The next `create` applies this.
+- `reconcile_node_pools` never removes a master, even one the configuration no longer renders. Lowering `masters_pool.instance_count` reports the extra masters and leaves them alone: taking a master out of etcd is not something a drain and a delete do safely.
+
+A key in the configuration file that hetzner-k3s does not know is now reported as a warning with its path. Nothing stops, but the warning is worth reading: until now such a key was ignored in silence, and the setting it was meant to change kept its default.
+
+The list of k3s releases comes from the GitHub API, which allows 60 anonymous requests an hour per address. A failed refresh now falls back to the list fetched before, and `GITHUB_TOKEN` in the environment, when set, is used for the request.
+
+`DEBUG=true` no longer prints the kubeconfig and the k3s token. The kubeconfig copies written next to `kubeconfig_path` during `create` are private to your user and removed at the end; an older version left `<kubeconfig_path>-<cluster name>` behind, readable by other users of the machine, when the API load balancer was enabled. Delete that file if you have one.
+
 ## Update Check, Secrets in `.env` and CSI Driver v2.25.0 - Saturday, December 5, 2026
 
 `create`, `delete`, `upgrade` and `run` now ask GitHub for the latest hetzner-k3s release before they read the configuration. In a terminal, an older version gets a `[y/N]` question, and pressing Enter stops the command before anything has changed. Without a terminal, for example in CI, the command prints the notice and continues, so pipelines need no change. If GitHub does not answer within a few seconds, the command prints one line and continues. Pass `--skip-update-check`, or set `HETZNER_K3S_SKIP_UPDATE_CHECK=true`, to skip the request entirely. `--force` does not skip it.
@@ -128,10 +152,11 @@ The script is available at the root of this project's repository and will:
 
 If your nodes are no longer reachable via SSH due to OpenSSH already having been upgraded, there is a manual workaround available:
 
-1. Run the `kube-shell` script from the project's repository (in the `bin` directory)
-2. Specify the name of a node to fix as the first and only argument
-3. This will open an SSH-like session on the node via `kubectl` using a temporary privileged pod
-4. Within this session, manually modify `/etc/systemd/system/ssh.socket.d/listen.conf` to append the line:
+1. Open a root shell on the node through `kubectl`, which starts a temporary privileged pod on it:
+   ```bash
+   kubectl debug node/<node-name> -it --image=ubuntu -- chroot /host bash
+   ```
+2. Within this session, manually modify `/etc/systemd/system/ssh.socket.d/listen.conf` to append the line:
    ```
    BindIPv6Only=default
    ```

@@ -13,15 +13,11 @@ module Kubernetes::Util
     exit 1
   end
 
+  # Exits when the command fails. The message travels with the command so that it is the one
+  # logged: without it `run_shell_command` printed only what kubectl said and exited, and every
+  # caller's "Failed to install ..." was lost.
   private def execute_kubectl_command(command : String, error_message : String) : Util::Shell::CommandResult
-    result = run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token)
-
-    unless result.success?
-      log_line "#{error_message}: #{result.output}"
-      exit 1
-    end
-
-    result
+    run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token, error_message: error_message)
   end
 
   def apply_manifest_from_yaml(yaml : String, error_message = "Failed to apply manifest") : Util::Shell::CommandResult
@@ -53,15 +49,13 @@ module Kubernetes::Util
     execute_kubectl_command(command, error_message)
   end
 
+  # Crest raises on anything but a success, and on a connection that cannot be made: both end
+  # here with the URL, which is the part the user can act on.
   def fetch_manifest(url : String) : String
-    response = Crest.get(url)
-
-    unless response.success?
-      log_line "Failed to fetch manifest from #{url}: Server responded with status #{response.status_code}"
-      exit 1
-    end
-
-    response.body.to_s
+    Crest.get(url).body.to_s
+  rescue ex : Crest::RequestFailed | IO::Error | Socket::Error | OpenSSL::Error
+    log_line "Failed to fetch the manifest from #{url}: #{ex.message}"
+    exit 1
   end
 
   def self.kubernetes_component_args_list(settings_group : String, setting : Array(String)) : String
@@ -105,7 +99,7 @@ module Kubernetes::Util
   end
 
   def switch_to_context(context : String, abort_on_error = true, request_timeout : Int32? = nil, print_output = true) : Util::Shell::CommandResult
-    base = "KUBECONFIG=#{configuration.kubeconfig_path} kubectl config use-context #{context}"
+    base = "KUBECONFIG=#{Process.quote(configuration.kubeconfig_path)} kubectl config use-context #{Process.quote(context)}"
     command_parts = [base]
     command_parts << "--request-timeout=#{request_timeout}s" if request_timeout
     command_parts << "2>/dev/null" unless print_output

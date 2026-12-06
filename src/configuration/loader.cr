@@ -70,11 +70,13 @@ class Configuration::Loader
   getter configuration_file_path : String
   getter skip_current_ip_validation : Bool = false
 
-  private property force : Bool = false
+  def initialize(@configuration_file_path, @new_k3s_version = nil, @skip_current_ip_validation = false, @output : IO = STDOUT)
+    # Checked before the file is read, so a wrong path is reported as one rather than as a backtrace.
+    Configuration::Validators::ConfigurationFilePath.new(errors, configuration_file_path).validate
+    print_errors unless errors.empty?
 
-  def initialize(@configuration_file_path, @new_k3s_version, @force, @skip_current_ip_validation = false, @output : IO = STDOUT)
     Configuration::SecretEnvironment.load(configuration_file_path, @output)
-    @settings = Configuration::Main.from_yaml(File.read(configuration_file_path))
+    @settings = parse_settings
 
     if notice = settings.token_precedence_notice
       @output.puts "[Configuration] #{notice}"
@@ -84,9 +86,17 @@ class Configuration::Loader
       @output.puts "[Configuration] #{notice}"
     end
 
-    Configuration::Validators::ConfigurationFilePath.new(errors, configuration_file_path).validate
+    # A warning, not an error: a configuration that carries a stale key works today.
+    settings.unknown_keys.each do |key|
+      @output.puts "[Configuration] Warning: #{key} is not a setting hetzner-k3s knows, so it is ignored. Check its spelling and the section it is in."
+    end
+  end
 
-    print_errors unless errors.empty?
+  private def parse_settings : Configuration::Main
+    Configuration::Main.from_yaml(File.read(configuration_file_path))
+  rescue ex : YAML::ParseException
+    errors << "The configuration file is not valid: #{ex.message}"
+    print_errors
   end
 
   def validate(command)
@@ -104,8 +114,9 @@ class Configuration::Loader
       kubeconfig_path: kubeconfig_path,
       hetzner_client: hetzner_client,
       masters_pool: masters_pool,
-      instance_types: instance_types,
-      all_locations: all_locations,
+      # Only `create` validates against these, and each is a round of API requests.
+      instance_types: command == :create ? instance_types : [] of Hetzner::InstanceType,
+      all_locations: command == :create ? all_locations : [] of Hetzner::Location,
       new_k3s_version: new_k3s_version,
       skip_current_ip_validation: skip_current_ip_validation
     ).validate(command)
@@ -116,7 +127,6 @@ class Configuration::Loader
       log_line "...configuration seems valid."
     else
       print_errors
-      exit 1
     end
   end
 

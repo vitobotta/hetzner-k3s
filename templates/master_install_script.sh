@@ -180,7 +180,17 @@ EOF
 # Get instance ID for public network
 KUBELET_INSTANCE_ID=""
 if [ "{{ private_network_enabled }}" = "false" ]; then
-  INSTANCE_ID=$(curl -s http://169.254.169.254/hetzner/v1/metadata/instance-id)
+  # -f so that an error page is never taken for the ID, a time limit so that a metadata service
+  # that does not answer cannot stall the install, and three tries: one failed request used to
+  # drop the argument, which restarts k3s now and again when the next run puts it back.
+  INSTANCE_ID=""
+  for attempt in 1 2 3; do
+    INSTANCE_ID=$(curl -fsS --max-time 5 http://169.254.169.254/hetzner/v1/metadata/instance-id 2>/dev/null || true)
+    case "$INSTANCE_ID" in
+      ''|*[!0-9]*) INSTANCE_ID=""; sleep 2 ;;
+      *) break ;;
+    esac
+  done
   if [ -n "$INSTANCE_ID" ]; then
     KUBELET_INSTANCE_ID="--kubelet-arg=provider-id=hcloud://$INSTANCE_ID"
   else

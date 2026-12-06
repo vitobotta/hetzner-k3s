@@ -4,12 +4,14 @@ require "./networking_config/private_network"
 require "./networking_config/public_network"
 require "./networking_config/ssh"
 require "./networking_config/tailscale"
+require "../unknown_keys"
 
 module Configuration
   module Models
     class Networking
       include YAML::Serializable
       include YAML::Serializable::Unmapped
+      include Configuration::UnknownKeys
 
       getter cni : ::Configuration::Models::NetworkingConfig::CNI = ::Configuration::Models::NetworkingConfig::CNI.new
       getter private_network : ::Configuration::Models::NetworkingConfig::PrivateNetwork = ::Configuration::Models::NetworkingConfig::PrivateNetwork.new
@@ -23,6 +25,13 @@ module Configuration
       getter service_cidr : String = "10.43.0.0/16"
       getter cluster_dns : String = "10.43.0.10"
       getter cluster_domain : String?
+
+      # Whether the nodes filter their own traffic. The local firewall is only ever installed
+      # without a private network, whatever `use_local_firewall` says, so this, and not the
+      # setting, is what decides that the Hetzner firewall can be left out.
+      def local_firewall_in_effect? : Bool
+        !private_network.enabled && public_network.use_local_firewall
+      end
 
       def node_port_range_iptables : String
         node_port_range.includes?("-") ? node_port_range.gsub("-", ":") : node_port_range

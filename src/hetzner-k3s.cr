@@ -84,7 +84,6 @@ module Hetzner::K3s
         configuration = ::Hetzner::K3s::CLI.load_configuration(
           flags.configuration_file_path,
           nil,
-          true,
           :create,
           skip_current_ip_validation: flags.skip_current_ip_validation,
           skip_update_check: flags.skip_update_check
@@ -126,7 +125,7 @@ module Hetzner::K3s
         default: false
 
       def run
-        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, flags.force, :delete, skip_update_check: flags.skip_update_check)
+        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, :delete, skip_update_check: flags.skip_update_check)
         Cluster::Delete.new(configuration: configuration, force: flags.force).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
       end
@@ -153,7 +152,7 @@ module Hetzner::K3s
         required: true
 
       define_flag force : Bool,
-        description: "Force upgrade of the cluster without any prompts",
+        description: "Continue without asking the version check questions (the cluster name is still asked for)",
         long: "force",
         required: false,
         default: false
@@ -172,7 +171,7 @@ module Hetzner::K3s
         default: false
 
       def run
-        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, flags.new_k3s_version, flags.force, :upgrade, skip_update_check: flags.skip_update_check)
+        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, flags.new_k3s_version, :upgrade, skip_update_check: flags.skip_update_check)
         skip_question = flags.force || flags.skip_version_check_if_unreachable
         Cluster::Upgrade.new(configuration: configuration, skip_version_question: skip_question).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
@@ -243,7 +242,7 @@ module Hetzner::K3s
           exit 1
         end
 
-        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, true, :run, skip_update_check: flags.skip_update_check)
+        configuration = ::Hetzner::K3s::CLI.load_configuration(flags.configuration_file_path, nil, :run, skip_update_check: flags.skip_update_check)
         cluster_run = Cluster::Run.new(configuration: configuration)
 
         if command_provided
@@ -276,15 +275,29 @@ module Hetzner::K3s
       puts help
     end
 
-    def self.load_configuration(file_path, new_k3s_version = nil, force = true, action = nil, skip_current_ip_validation = false, skip_update_check = false)
+    def self.load_configuration(file_path, new_k3s_version = nil, action = nil, skip_current_ip_validation = false, skip_update_check = false)
       ::Hetzner::K3s::CLI.print_banner
       # Before the configuration is even read, so stopping here leaves nothing half done.
       exit 1 unless ::Hetzner::K3s::UpdateCheck.new.run(skip_update_check)
-      configuration = Configuration::Loader.new(file_path, new_k3s_version, force, skip_current_ip_validation)
+      configuration = Configuration::Loader.new(file_path, new_k3s_version, skip_current_ip_validation)
       configuration.validate(action) if action
       configuration
     end
   end
 end
 
-Hetzner::K3s::CLI.run
+begin
+  Hetzner::K3s::CLI.run
+rescue ex : Exception
+  # The last resort: an error nothing closer to its cause turned into a message. A stack trace
+  # helps nobody who is not debugging the tool itself, so it is shown only on request.
+  STDERR.puts "Error: #{ex.message.presence || ex.class.name}".colorize(:red)
+
+  if ENV["DEBUG"]? == "true"
+    ex.inspect_with_backtrace(STDERR)
+  else
+    STDERR.puts "Run the command again with DEBUG=true to see where the error came from."
+  end
+
+  exit 1
+end

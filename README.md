@@ -157,6 +157,8 @@ chmod +x hetzner-k3s-linux-amd64
 sudo mv hetzner-k3s-linux-amd64 /usr/local/bin/hetzner-k3s
 ```
 
+`kubectl` and `helm` must be installed and on your `PATH`: `create` checks for both before it starts.
+
 See [Installation Guide](https://vitobotta.github.io/hetzner-k3s/Installation/) for all platforms.
 
 ### 2. Create a Configuration File
@@ -231,7 +233,7 @@ Join an active community with 3,100+ GitHub stars and regular contributions.
 | Factor | hetzner-k3s | Managed Services | Terraform-based |
 |--------|-------------|------------------|-----------------|
 | **Setup time** | 2-3 minutes | 5-10 minutes | 15-30+ minutes |
-| **Dependencies** | CLI tool only | Third-party account* | Terraform, Packer, HCL knowledge |
+| **Dependencies** | CLI tool, kubectl and Helm | Third-party account* | Terraform, Packer, HCL knowledge |
 | **Data privacy** | Full control | Third-party access | Full control |
 | **Monthly cost** | Infrastructure only | Infrastructure + platform fees | Infrastructure only |
 | **Credential exposure** | None | API tokens to third party | None |

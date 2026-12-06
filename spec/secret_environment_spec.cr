@@ -256,7 +256,7 @@ describe Configuration::SecretEnvironment do
       with_secret_env({"HCLOUD_TOKEN" => "token-for-other-project"}) do
         with_config_dir("HCLOUD_TOKEN=token-from-dotenv\n") do |config_path, dir|
           output = IO::Memory.new
-          Configuration::Loader.new(config_path, nil, false, false, output)
+          Configuration::Loader.new(config_path, nil, false, output)
 
           output.to_s.should contain("[Configuration] HCLOUD_TOKEN in #{File.join(dir, ".env")} is not used, the HCLOUD_TOKEN environment variable is set")
           output.to_s.should_not contain("token-for-other-project")
@@ -290,7 +290,7 @@ describe Configuration::SecretEnvironment do
     it "satisfies the loader from a .env next to the configuration file" do
       with_secret_env do
         with_config_dir("HCLOUD_TOKEN=from-dotenv\n") do |config_path|
-          loader = Configuration::Loader.new(config_path, nil, false, false, IO::Memory.new)
+          loader = Configuration::Loader.new(config_path, nil, false, IO::Memory.new)
           loader.settings.hetzner_token.should eq("from-dotenv")
           loader.errors.should be_empty
         end

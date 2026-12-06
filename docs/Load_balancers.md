@@ -1,6 +1,6 @@
 # Load Balancers
 
-Hetnzer-k3s automatically installs and configures the [Hetzner Cloud Controller Manager](https://github.com/hetznercloud/hcloud-cloud-controller-manager), which enables you to create and manage Hetzner Load Balancers directly from Kubernetes using Services of type `LoadBalancer`.
+hetzner-k3s automatically installs and configures the [Hetzner Cloud Controller Manager](https://github.com/hetznercloud/hcloud-cloud-controller-manager), which enables you to create and manage Hetzner Load Balancers directly from Kubernetes using Services of type `LoadBalancer`.
 
 ## Overview
 

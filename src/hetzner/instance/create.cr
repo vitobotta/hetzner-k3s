@@ -48,6 +48,11 @@ class Hetzner::Instance::Create
 
   getter instance_name : String
 
+  # The value of the `role` label: which pool the instance is for. It used to be read off the
+  # name, so a cluster or pool with "master" in its name labelled its workers as masters and the
+  # API load balancer, which selects its targets on this label, sent API traffic to them.
+  getter role : String
+
   # Bounds and pacing, exposed so specs do not have to wait minutes.
   property max_power_on_attempts : Int32 = MAX_POWER_ON_ATTEMPTS
   property max_attach_attempts : Int32 = MAX_ATTACH_ATTEMPTS
@@ -94,7 +99,8 @@ class Hetzner::Instance::Create
     @additional_post_k3s_commands = [] of String,
     @location = "fsn1",
     @grow_root_partition_automatically = true,
-    @placement_group : Hetzner::PlacementGroup? = nil
+    @placement_group : Hetzner::PlacementGroup? = nil,
+    @role : String = "worker"
   )
     @cluster_name = settings.cluster_name
     @snapshot_os = settings.snapshot_os
@@ -227,7 +233,7 @@ class Hetzner::Instance::Create
   end
 
   private def needs_attaching_to_private_network?(instance)
-    private_network_enabled? && !instance.try(&.private_ip_address)
+    private_network_enabled? && !instance.try(&.private_network_ip)
   end
 
   private def power_on_instance(instance)
@@ -268,7 +274,7 @@ class Hetzner::Instance::Create
       :user_data => user_data,
       :labels    => {
         :cluster => cluster_name,
-        :role    => (instance_name =~ /master/ ? "master" : "worker"),
+        :role    => @role,
       },
       :start_after_create => true,
     }
@@ -292,7 +298,7 @@ class Hetzner::Instance::Create
 
   private def initialize_instance(instance_name, internal_ip, external_ip)
     Hetzner::Instance.new(
-      id: Random::Secure.rand(Int32::MIN..Int32::MAX),
+      id: Random::Secure.rand(Int32::MIN..Int32::MAX).to_i64,
       status: "running",
       instance_name: instance_name,
       internal_ip: internal_ip,
@@ -322,9 +328,13 @@ class Hetzner::Instance::Create
     wait_for_ssh_response(instance) ? instance : nil
   end
 
+  # A server with this name that is not labelled as part of the cluster is somebody else's:
+  # adopting it would run the k3s install script on it. Stopping is the only safe answer.
   private def find_instance_via_api(instance_name)
-    instance_finder = Hetzner::Instance::Find.new(settings, hetzner_client, instance_name)
-    instance = instance_finder.run
+    instance = Hetzner::Instance::Find.new(settings, hetzner_client, instance_name).run
+    return instance if instance.nil? || instance.belongs_to?(settings.cluster_name, settings.autoscaler_node_group_names)
+
+    raise "A server named #{instance_name} already exists in this Hetzner project, but it is not labelled as part of the #{settings.cluster_name} cluster (cluster=#{settings.cluster_name}). Rename or remove that server, or use another cluster name."
   end
 
   private def has_legacy_instance_name?

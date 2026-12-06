@@ -19,27 +19,11 @@ module Cluster
     def initialize(@configuration)
     end
 
-    protected def detect_instances_node_names_only
-      instances = detect_instances_with_kubectl_node_names_only
-      return instances unless instances.empty?
-
-      detect_instances_with_hetzner_api_node_names_only
-    end
-
     protected def detect_instances_with_ips
       instances = detect_instances_with_kubectl_with_ips
       return instances unless instances.empty?
 
       detect_instances_with_hetzner_api_with_ips
-    end
-
-    private def detect_instances_with_kubectl_node_names_only
-      result = run_shell_command("kubectl get nodes -o=custom-columns=NAME:.metadata.name --request-timeout=10s 2>/dev/null", configuration.kubeconfig_path, settings.hetzner_token, abort_on_error: false, print_output: false)
-      return [] of String unless result.success?
-
-      lines = result.output.split("\n")
-      lines = lines[1..] if lines.size > 1 && lines[0].includes?("NAME")
-      lines.reject(&.empty?)
     end
 
     private def detect_instances_with_kubectl_with_ips
@@ -86,35 +70,33 @@ module Cluster
     end
 
     private def detect_instances_with_hetzner_api_node_names_only
-      instance_names = [] of String
-
-      find_instance_names_by_label("cluster=#{settings.cluster_name}", instance_names)
-
-      settings.worker_node_pools.each do |pool|
-        next unless pool.autoscaling_enabled
-
-        node_group_name = pool.include_cluster_name_as_prefix ? "#{settings.cluster_name}-#{pool.name}" : pool.name
-        find_instance_names_by_label("hcloud/node-group=#{node_group_name}", instance_names)
-      end
-
-      instance_names
+      cluster_servers.map(&.["name"].as_s).uniq
     end
 
     private def detect_instances_with_hetzner_api_with_ips
-      instances = [] of Hetzner::Instance
-
-      find_instances_by_label("cluster=#{settings.cluster_name}", instances)
-
-      settings.worker_node_pools.each do |pool|
-        next unless pool.autoscaling_enabled
-
-        node_group_name = pool.include_cluster_name_as_prefix ? "#{settings.cluster_name}-#{pool.name}" : pool.name
-        find_instances_by_label("hcloud/node-group=#{node_group_name}", instances)
-      end
+      instances = cluster_servers.uniq(&.["name"].as_s).map { |server| instance_from(server) }
 
       merge_external_nodes(instances)
 
       instances
+    end
+
+    # Every server of the cluster the Hetzner API knows: the ones hetzner-k3s created, labelled
+    # with the cluster, and the ones the autoscaler created, labelled with their node group only.
+    # All pages of each listing, and a listing that fails raises: reading a partial or failed
+    # answer as "no more servers" is how `delete` left servers running.
+    private def cluster_servers : Array(JSON::Any)
+      selectors = ["cluster=#{settings.cluster_name}"]
+      selectors.concat(settings.autoscaler_node_group_names.map { |name| "hcloud/node-group=#{name}" })
+
+      selectors.flat_map { |selector| hetzner_client.get_all("/servers", "servers", {:label_selector => selector}) }
+    end
+
+    private def instance_from(server : JSON::Any) : Hetzner::Instance
+      external_ip = server.dig?("public_net", "ipv4", "ip").try(&.as_s?) || ""
+      internal_ip = server["private_net"]?.try(&.as_a?).try(&.first?).try(&.["ip"]?).try(&.as_s?) || ""
+
+      Hetzner::Instance.new(server["id"].as_i64, server["status"].as_s, server["name"].as_s, internal_ip, external_ip)
     end
 
     # When kubectl is unavailable, external nodes are not found via the Hetzner
@@ -140,44 +122,6 @@ module Cluster
         settings.external_worker_hostname(pool, node.index)
       else
         node.host
-      end
-    end
-
-    private def find_instance_names_by_label(label_selector, instance_names)
-      success, response = hetzner_client.get("/servers", {:label_selector => label_selector})
-      return unless success
-
-      JSON.parse(response)["servers"].as_a.each do |instance_data|
-        instance_name = instance_data["name"].as_s
-        instance_names << instance_name unless instance_names.includes?(instance_name)
-      end
-    end
-
-    private def find_instances_by_label(label_selector, instances)
-      success, response = hetzner_client.get("/servers", {:label_selector => label_selector})
-      return unless success
-
-      JSON.parse(response)["servers"].as_a.each do |instance_data|
-        instance_name = instance_data["name"].as_s
-        instance_status = instance_data["status"].as_s
-        instance_id = instance_data["id"].as_i
-
-        internal_ip = ""
-        external_ip = ""
-
-        if pub_net = instance_data["public_net"]?
-          if ipv4 = pub_net["ipv4"]?
-            external_ip = ipv4["ip"].as_s
-          end
-        end
-
-        if private_net = instance_data["private_net"]?
-          if private_net.as_a.size > 0
-            internal_ip = private_net.as_a[0]["ip"].as_s
-          end
-        end
-
-        instances << Hetzner::Instance.new(instance_id, instance_status, instance_name, internal_ip, external_ip)
       end
     end
   end

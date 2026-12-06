@@ -80,9 +80,9 @@ class Cluster::Create
 
     create_instances_concurrently(worker_instances, kubernetes_workers_installation_queue_channel)
 
-    result = completed_channel.receive
-    if result
-      puts "Error during k3s setup: #{result.message}".colorize(:red)
+    if failure = completed_channel.receive
+      puts "Error: #{failure.message}".colorize(:red)
+      puts "Fix the problem above and run create again: it picks up where it stopped.".colorize(:yellow)
       exit 1
     end
 
@@ -147,13 +147,12 @@ class Cluster::Create
         kubernetes_installer.run(
           masters_installation_queue_channel: kubernetes_masters_installation_queue_channel,
           workers_installation_queue_channel: kubernetes_workers_installation_queue_channel,
-          completed_channel: completed_channel,
           master_count: master_instances.size,
           worker_count: worker_instances.size
         )
         completed_channel.send(nil)
       rescue ex : Exception
-        completed_channel.send(ex)
+        completed_channel.send(Exception.new("k3s setup failed: #{ex.message}"))
       end
     end
   end
@@ -176,33 +175,56 @@ class Cluster::Create
     factories
   end
 
-  private def handle_created_instance(created_instance, kubernetes_installation_queue_channel, wait_channel, instance_factory, wait)
-    return unless created_instance
-
-    wait_channel.send(instance_factory) if wait
-    instances << created_instance
-    kubernetes_installation_queue_channel.send(created_instance)
-  end
-
+  # Every fiber reports an outcome, so an instance that cannot be created ends the run with a
+  # message instead of leaving a receiver waiting for an instance that never arrives.
+  #
+  # With `wait` (masters) the outcomes are collected here. Without it (workers) the k3s setup is
+  # already consuming the queue, so a failure goes to `completed_channel`, the one `run` waits on.
   private def create_instances_concurrently(instance_factories, kubernetes_installation_queue_channel, wait = false)
-    wait_channel = Channel(Hetzner::Instance::Create).new
+    outcomes = Channel(Exception?).new(instance_factories.size)
     semaphore = Channel(Nil).new(10)
 
     instance_factories.each do |instance_factory|
       semaphore.send(nil)
       spawn do
-        begin
-          created_instance = instance_factory.run
-          handle_created_instance(created_instance, kubernetes_installation_queue_channel, wait_channel, instance_factory, wait)
-        rescue e : Exception
-          puts "Error creating instance: #{e.message}"
-        ensure
-          semaphore.receive
+        outcome = create_instance(instance_factory)
+        semaphore.receive
+
+        case outcome
+        in Exception
+          wait ? outcomes.send(outcome) : completed_channel.send(outcome)
+        in Hetzner::Instance
+          outcomes.send(nil) if wait
+          instances << outcome
+          kubernetes_installation_queue_channel.send(outcome)
         end
       end
     end
 
-    instance_factories.size.times { wait_channel.receive } if wait
+    return unless wait
+
+    failures = Array(Exception).new
+    instance_factories.size.times do
+      if failure = outcomes.receive
+        failures << failure
+      end
+    end
+
+    abort_on_failed_instances(failures)
+  end
+
+  private def create_instance(instance_factory) : Hetzner::Instance | Exception
+    instance_factory.run || Exception.new("Instance #{instance_factory.instance_name} could not be created")
+  rescue e : Exception
+    Exception.new("Instance #{instance_factory.instance_name} could not be created: #{e.message}")
+  end
+
+  private def abort_on_failed_instances(failures : Array(Exception))
+    return if failures.empty?
+
+    failures.each { |failure| puts "Error: #{failure.message}".colorize(:red) }
+    puts "Fix the problem above and run create again: it picks up where it stopped.".colorize(:yellow)
+    exit 1
   end
 
   private def master_created_instances : Array(Hetzner::Instance)

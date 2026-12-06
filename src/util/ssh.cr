@@ -74,7 +74,7 @@ class Util::SSH
     max_attempts.times do |attempt|
       begin
         Tasker.timeout(DEFAULT_COMMAND_TIMEOUT.seconds) do
-          result_str = run(instance, port, test_command, use_ssh_agent, false).to_s.strip.gsub(/[\r\n]+/, "\n")
+          result_str = probe(instance, port, test_command, use_ssh_agent, debug).to_s.strip.gsub(/[\r\n]+/, "\n")
         end
 
         if debug
@@ -106,10 +106,24 @@ class Util::SSH
 
   # Run a command on a remote instance via SSH
   def run(instance, port, command, use_ssh_agent, print_output = true, disable_log_prefix = false, capture_output = false)
+    execute(instance, port, command, use_ssh_agent, print_output, disable_log_prefix, capture_output, client_debug: false)
+  end
+
+  # The readiness probe is the one command whose ssh client log is worth reading (which key was
+  # offered, why the connection failed) and safe to print: at LogLevel=DEBUG the client logs the
+  # command it sends, and every other command here carries or returns a secret (the install
+  # scripts hold the k3s token, the kubeconfig is the cluster admin credential).
+  private def probe(instance, port, command, use_ssh_agent, debug : Bool)
+    return run(instance, port, command, use_ssh_agent, false) unless debug
+
+    execute(instance, port, command, use_ssh_agent, true, false, false, client_debug: true)
+  end
+
+  private def execute(instance, port, command, use_ssh_agent, print_output, disable_log_prefix, capture_output, client_debug : Bool)
     host = resolve_host(instance)
 
     debug = ENV.fetch("DEBUG", "false") == "true"
-    log_level = debug ? "DEBUG" : "ERROR"
+    log_level = client_debug ? "DEBUG" : "ERROR"
 
     ssh_args = build_ssh_args(
       host_ip_address: host,
@@ -129,7 +143,7 @@ class Util::SSH
                          err: stderr,
                        }
                      else
-                       setup_output_streams(instance.name, stdout, stderr, print_output, debug, disable_log_prefix)
+                       setup_output_streams(instance.name, stdout, stderr, print_output, disable_log_prefix)
                      end
 
     # Run the SSH command
@@ -176,8 +190,10 @@ class Util::SSH
     args
   end
 
-  private def setup_output_streams(instance_name, stdout, stderr, print_output, debug, disable_log_prefix)
-    if print_output || debug
+  # `print_output: false` is how a caller says the output is a secret (the kubeconfig, the node
+  # token), so nothing overrides it: DEBUG=true used to, and printed both.
+  private def setup_output_streams(instance_name, stdout, stderr, print_output, disable_log_prefix)
+    if print_output
       if disable_log_prefix
         {
           out: IO::MultiWriter.new(STDOUT, stdout),
@@ -267,7 +283,7 @@ class Util::SSH
     host_ip_address = instance.host_ip_address(prefer_private_ip)
     raise "Instance #{instance.name} has no IP address" unless host_ip_address
 
-    if prefer_private_ip && instance.private_net.try(&.first?).try(&.ip).nil?
+    if prefer_private_ip && instance.private_network_ip.nil?
       log_line "WARNING: Instance #{instance.name} has no private IP, falling back to public IP", log_prefix: "Instance #{instance.name}"
     end
 

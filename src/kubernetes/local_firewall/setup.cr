@@ -52,7 +52,7 @@ class Kubernetes::LocalFirewall::Setup
 
     log_line "Deploying firewall to #{autoscaled_ips.size} autoscaled node(s)..."
 
-    completed_channel = Channel(String).new
+    completed_channel = Channel(Bool).new
     semaphore = Channel(Nil).new(10)
 
     autoscaled_ips.each do |ip|
@@ -64,23 +64,29 @@ class Kubernetes::LocalFirewall::Setup
             deploy_firewall_files_with_ssh(instance, ssh, settings.networking.ssh.port, settings.networking.ssh.use_agent, false)
             ensure_firewall_running_with_ssh(instance, ssh, settings.networking.ssh.port, settings.networking.ssh.use_agent, false)
           end
+          deployed = true
         rescue Tasker::Timeout
           log_line "Timeout deploying firewall to #{ip}, skipping"
         rescue e : Exception
           log_line "Failed to deploy firewall to #{ip}: #{e.message}"
         ensure
           semaphore.receive
-          completed_channel.send(ip)
+          completed_channel.send(deployed || false)
         end
       end
     end
 
-    autoscaled_ips.size.times { completed_channel.receive }
-    log_line "...firewall deployed to all autoscaled nodes"
+    failed = autoscaled_ips.size.times.count { !completed_channel.receive }
+
+    if failed.zero?
+      log_line "...firewall deployed to all autoscaled nodes"
+    else
+      log_line "...firewall deployed to #{autoscaled_ips.size - failed} of #{autoscaled_ips.size} autoscaled nodes: #{failed} could not be reached and keep the rules they had. Run create again once they respond."
+    end
   end
 
   private def local_firewall_enabled? : Bool
-    !settings.networking.private_network.enabled && settings.networking.public_network.use_local_firewall
+    settings.networking.local_firewall_in_effect?
   end
 
   private def deploy_firewall_files_with_ssh(instance : Hetzner::Instance, ssh : ::Util::SSH, port : Int32, use_ssh_agent : Bool, use_sudo : Bool = false) : Nil

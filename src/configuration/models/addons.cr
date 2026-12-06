@@ -6,19 +6,24 @@ require "./addons_config/embedded_registry_mirror"
 require "./addons_config/coredns"
 require "./addons_config/local_path_storage_class"
 require "./addons_config/gvisor"
+require "../unknown_keys"
 
 module Configuration
   module Models
     class Addons
       include YAML::Serializable
       include YAML::Serializable::Unmapped
+      include Configuration::UnknownKeys
 
       # Generic toggle struct - can be extended later with more settings per addon
       class Toggle
         include YAML::Serializable
         include YAML::Serializable::Unmapped
+        include Configuration::UnknownKeys
 
-        getter enabled : Bool
+        # Off unless asked for, as when the block is absent: these are the k3s addons the tool
+        # disables by default.
+        getter enabled : Bool = false
 
         def initialize(@enabled : Bool = true)
         end

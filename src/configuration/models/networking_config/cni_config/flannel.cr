@@ -1,6 +1,9 @@
+require "../../../unknown_keys"
+
 class Configuration::Models::NetworkingConfig::CNIConfig::Flannel
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   getter disable_kube_proxy : Bool = false
 

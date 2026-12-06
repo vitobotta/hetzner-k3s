@@ -1,6 +1,9 @@
+require "../../unknown_keys"
+
 class Configuration::Models::NetworkingConfig::PublicNetwork
   include YAML::Serializable
   include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   getter ipv4 : Bool = true
   getter ipv6 : Bool = true

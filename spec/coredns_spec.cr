@@ -75,11 +75,16 @@ private class RecordingCoreDNS < Kubernetes::Software::CoreDNS
   property deployment_present : Bool = true
   property managed_label : String = ""
   property current_replicas : String = "1"
+  property rollout_fails : Bool = false
+  getter fatal_commands = [] of String
 
   def run_shell_command(command : String, kubeconfig_path : String, hetzner_token : String, error_message : String = "", abort_on_error : Bool = true, log_prefix : String = "", print_output : Bool = true) : Util::Shell::CommandResult
     @commands << command
+    @fatal_commands << command if abort_on_error
 
-    if command.includes?("jsonpath='{.spec.replicas}'")
+    if command.includes?("rollout status") && rollout_fails
+      Util::Shell::CommandResult.new("error: timed out waiting for the condition", 1)
+    elsif command.includes?("jsonpath='{.spec.replicas}'")
       return Util::Shell::CommandResult.new("", 1) unless deployment_present
 
       Util::Shell::CommandResult.new(current_replicas, 0)
@@ -291,6 +296,20 @@ describe Kubernetes::Software::CoreDNS do
         installer.applies.should eq(1)
         installer.commands.last.should contain("kubectl rollout status deployment coredns")
         installer.commands.none?(&.starts_with?("kubectl scale")).should be_true
+      end
+    end
+
+    # The pods stay Pending until the nodes are initialised, so a rollout that does not finish in time
+    # is normal on a new cluster: it has to be reported and left behind, not end the run.
+    it "carries on when the rollout does not finish in time" do
+      with_installer(coredns_yaml(enabled: true)) do |installer|
+        installer.managed_label = "coredns"
+        installer.rollout_fails = true
+
+        installer.install
+
+        installer.commands.count(&.includes?("rollout status")).should eq(1)
+        installer.fatal_commands.select(&.includes?("rollout status")).should be_empty
       end
     end
 

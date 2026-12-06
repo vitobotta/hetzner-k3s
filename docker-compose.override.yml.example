@@ -1,11 +1,7 @@
-version: '3.8'
-
-volumes:
-  kube:
-  vscode_cache:
-
+# Copy to docker-compose.override.yml, which git ignores, and add the mounts of your own
+# machine. As it is, it changes nothing.
 services:
   hetzner-k3s:
-    volumes:
-      -/etc/localtime:/etc/localtime:ro
-      - ...
+    volumes: []
+    # volumes:
+    #   - /etc/localtime:/etc/localtime:ro

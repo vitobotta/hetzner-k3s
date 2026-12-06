@@ -1,3 +1,5 @@
+require "../../unknown_keys"
+
 module Configuration
   module Models
     module AddonsConfig
@@ -8,6 +10,7 @@ module Configuration
       class CoreDNS
         include YAML::Serializable
         include YAML::Serializable::Unmapped
+        include Configuration::UnknownKeys
 
         # Same image as the k3s manifest of the k3s version this tool was released against.
         DEFAULT_IMAGE = "rancher/mirrored-coredns-coredns:1.12.0"
@@ -28,6 +31,7 @@ module Configuration
         class Resources
           include YAML::Serializable
           include YAML::Serializable::Unmapped
+          include Configuration::UnknownKeys
 
           getter requests : Quantity = Quantity.new
           getter limits : Quantity = Quantity.new
@@ -39,6 +43,7 @@ module Configuration
         class Quantity
           include YAML::Serializable
           include YAML::Serializable::Unmapped
+          include Configuration::UnknownKeys
 
           getter cpu : String?
           getter memory : String?

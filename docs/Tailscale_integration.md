@@ -13,7 +13,7 @@ When enabled:
 - A Tailscale account with MagicDNS enabled (Settings > DNS > Enable MagicDNS).
 - A **reusable, pre-approved** auth key. Nodes are long-lived servers, so ephemeral keys are not suitable. Tagged keys are recommended for ACL scoping (e.g. `tag:k8s-nodes`). Generate one at <https://login.tailscale.com/admin/settings/keys>.
 - The machine running hetzner-k3s must be connected to the same tailnet, with the `tailscale` CLI installed and signed in (`tailscale up`). hetzner-k3s reads peer state from `tailscale status --json`, and fails immediately with an explicit error if the CLI is missing, the daemon is not running, or the machine is not logged in.
-- Nodes need a supported image for the automatic install: Debian, Ubuntu, or a RHEL-family distribution (RHEL, Rocky Linux, AlmaLinux, CentOS, Fedora). For MicroOS snapshots or any other image, install Tailscale in the snapshot yourself and use `enabled: false` plus your own `pre_k3s_commands`.
+- Nodes need a supported image for the automatic install: Debian, Ubuntu, or a RHEL-family distribution (RHEL, Rocky Linux, AlmaLinux, CentOS, Fedora). For MicroOS snapshots or any other image, install Tailscale in the snapshot yourself and use `enabled: false` plus your own `additional_pre_k3s_commands`.
 
 ## Configuration
 

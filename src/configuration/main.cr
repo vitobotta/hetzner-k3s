@@ -5,9 +5,12 @@ require "./models/master_node_pool"
 require "./models/worker_node_pool"
 require "./models/datastore"
 require "./models/addons"
+require "./unknown_keys"
 
 class Configuration::Main
   include YAML::Serializable
+  include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   # The value from the config file keeps its key, but HCLOUD_TOKEN wins whenever it is set and not
   # blank, which is what lets a config be committed with a placeholder. The `.env` file next to the
@@ -169,6 +172,17 @@ class Configuration::Main
 
     external = pool.external.not_nil!
     {user: external.robot_user, password: external.robot_password}
+  end
+
+  # The node group the cluster autoscaler manages for a pool. It is the value of the
+  # `hcloud/node-group` label on the servers the autoscaler creates (the only label they carry)
+  # and the prefix of their names.
+  def autoscaler_node_group_name(pool : Configuration::Models::WorkerNodePool) : String
+    pool.include_cluster_name_as_prefix ? "#{cluster_name}-#{pool.name}" : pool.name.to_s
+  end
+
+  def autoscaler_node_group_names : Array(String)
+    worker_node_pools.select(&.autoscaling_enabled).map { |pool| autoscaler_node_group_name(pool) }
   end
 
   def external_worker_hostname(pool : Configuration::Models::NodePool, index : Int32) : String

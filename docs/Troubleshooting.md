@@ -47,7 +47,9 @@ You can run `hetzner-k3s` with the `DEBUG` environment variable set to `true` fo
 DEBUG=true hetzner-k3s create --config cluster_config.yaml
 ```
 
-This will provide more detailed output, which can help you identify the root of the problem.
+This will provide more detailed output, which can help you identify the root of the problem. It also prints the stack trace of an error that is otherwise reported as one line.
+
+The debug output does not include the kubeconfig or the k3s token, so it can be attached to an issue. Version 2.21.0 and older did print both: check the output of an older version for a `client-key-data` line and for `K3S_TOKEN` before sharing it.
 
 ### Create Appears to Hang on an Instance
 
@@ -60,7 +62,7 @@ It is waiting for the node to power on, to be attached to the private network, a
 - SSH readiness: 20 attempts, then an error naming the last failure, for example an authentication failure rather than a silent timeout
 - the whole readiness step: 20 minutes
 
-Each SSE wait prints the elapsed time, the attempt count and the reason it is not ready yet, so a run that is merely slow looks different from one that cannot work.
+Each SSH wait prints the elapsed time, the attempt count and the reason it is not ready yet, so a run that is merely slow looks different from one that cannot work.
 
 **If it fails**, the message names the cause. `SSH command failed ... Permission denied` means the key is not the one on the server: check `networking.ssh` and `existing_ssh_key_name`. `no route to host` or timeouts point at the network: check `allowed_networks` and the Hetzner firewall rules. For more detail, run with `DEBUG=true`.
 
@@ -86,7 +88,7 @@ hetzner-k3s connects to the nodes over their public IPv6 address when public IPv
 
 **Symptoms**: Cluster creation hangs after nodes are created. SSH connection times out when trying to connect to a private IP address.
 
-**Note**: The tool currently does not support IPv6-only public network configuration. When you disable IPv4 (`public_network.ipv4: false`) or enable `networking.ssh.use_private_ip: true`, you must run `hetzner-k3s` from a machine that has access to the same private network, either directly or through a VPN. Otherwise, the tool will attempt to use private IP addresses for SSH/API connections and fail.
+**Note**: When you disable both public IPv4 and IPv6, or enable `networking.ssh.use_private_ip: true`, you must run `hetzner-k3s` from a machine that has access to the same private network, either directly or through a VPN. Otherwise, the tool will attempt to use private IP addresses for SSH/API connections and fail.
 
 ### Load Balancer Issues
 
@@ -112,14 +114,14 @@ hetzner-k3s connects to the nodes over their public IPv6 address when public IPv
    ```bash
    ssh -i ~/.ssh/your_private_key root@<node-ip>
    systemctl status k3s-agent  # for workers
-   systemctl status k3s-server  # for masters
+   systemctl status k3s  # for masters
    journalctl -u k3s-agent -f
    ```
 
 3. **Restart K3s**:
    ```bash
    ssh -i ~/.ssh/your_private_key root@<node-ip>
-   systemctl restart k3s-agent  # or k3s-server
+   systemctl restart k3s-agent  # or k3s on masters
    ```
 
 ### Pod Stuck in Pending State

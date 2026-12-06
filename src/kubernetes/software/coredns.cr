@@ -164,7 +164,9 @@ class Kubernetes::Software::CoreDNS
 
   private def wait_for_rollout : Nil
     command = "kubectl rollout status deployment #{DEPLOYMENT_NAME} -n #{NAMESPACE} --timeout=#{rollout_timeout_seconds}s"
-    result = run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token)
+    # A slow rollout is reported, not fatal: without `abort_on_error: false` the process exited
+    # inside the call and the line below was never reached.
+    result = run_shell_command(command, configuration.kubeconfig_path, settings.hetzner_token, abort_on_error: false, print_output: false)
 
     return if result.success?
 

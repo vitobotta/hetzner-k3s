@@ -2,8 +2,8 @@ require "./routing_spec_helper"
 require "../src/cluster/firewall_manager"
 require "../src/kubernetes/software/cluster_autoscaler"
 
-private def firewall_yaml(use_hetzner_firewall : Bool? = nil, use_local_firewall : Bool? = nil)
-  yaml = RoutingSpec.config.sub("hetzner_token: \"\"", "hetzner_token: fake")
+private def firewall_yaml(use_hetzner_firewall : Bool? = nil, use_local_firewall : Bool? = nil, private_network = true)
+  yaml = RoutingSpec.config(private_network).sub("hetzner_token: \"\"", "hetzner_token: fake")
   yaml = yaml.sub("public_network:\n", "public_network:\n    use_hetzner_firewall: #{use_hetzner_firewall}\n") unless use_hetzner_firewall.nil?
   yaml = yaml.sub(/use_local_firewall: \w+/, "use_local_firewall: #{use_local_firewall}") unless use_local_firewall.nil?
 
@@ -96,13 +96,35 @@ describe FirewallManager do
     end
   end
 
-  it "leaves the Hetzner firewall alone with only the local firewall active" do
-    with_manager(firewall_yaml(use_local_firewall: true)) do |manager|
+  it "leaves the Hetzner firewall alone when the nodes run the local firewall" do
+    with_manager(firewall_yaml(use_local_firewall: true, private_network: false)) do |manager|
       manager.handle([] of Hetzner::Instance)
 
       manager.created.calls.should eq(0)
       manager.deleted.calls.should eq(0)
     end
+  end
+
+  # The local firewall is never installed with a private network, so skipping the Hetzner one
+  # because of the setting left the nodes with no firewall at all.
+  it "still creates the Hetzner firewall when the local one is asked for but a private network is in use" do
+    with_manager(firewall_yaml(use_local_firewall: true, private_network: true)) do |manager|
+      manager.handle([] of Hetzner::Instance)
+
+      manager.created.calls.should eq(1)
+      manager.deleted.calls.should eq(0)
+    end
+  end
+
+  it "knows when the nodes filter their own traffic" do
+    in_effect = ->(private_network : Bool, local : Bool) do
+      Configuration::Main.from_yaml(firewall_yaml(use_local_firewall: local, private_network: private_network)).networking.local_firewall_in_effect?
+    end
+
+    in_effect.call(false, true).should be_true
+    in_effect.call(true, true).should be_false
+    in_effect.call(false, false).should be_false
+    in_effect.call(true, false).should be_false
   end
 end
 

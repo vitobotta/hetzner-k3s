@@ -1,9 +1,12 @@
 require "yaml"
 
 require "./datastore_config/etcd"
+require "../unknown_keys"
 
 class Configuration::Models::Datastore
   include YAML::Serializable
+  include YAML::Serializable::Unmapped
+  include Configuration::UnknownKeys
 
   getter mode : String = "etcd"
   getter external_datastore_endpoint : String = ""

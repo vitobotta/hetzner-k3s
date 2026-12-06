@@ -1,6 +1,8 @@
 require "crinja"
 require "compress/gzip"
 require "base64"
+require "json"
+require "yaml"
 
 class Hetzner::Instance::CloudInitGenerator
   CLOUD_INIT_YAML = {{ read_file("#{__DIR__}/../../../templates/cloud_init.yaml") }}
@@ -105,7 +107,7 @@ class Hetzner::Instance::CloudInitGenerator
   end
 
   private def firewall_files
-    return "" if @settings.networking.private_network.enabled || !@settings.networking.public_network.use_local_firewall
+    return "" unless @settings.networking.local_firewall_in_effect?
 
     <<-YAML
     - content: #{ips_token_content}
@@ -252,7 +254,7 @@ class Hetzner::Instance::CloudInitGenerator
     commands << "/etc/configure_ssh.sh"
     commands << "echo \"nameserver 8.8.8.8\" > /etc/k8s-resolv.conf"
 
-    if !@settings.networking.private_network.enabled && @settings.networking.public_network.use_local_firewall
+    if @settings.networking.local_firewall_in_effect?
       commands << "/usr/local/bin/firewall.sh setup"
       commands << "systemctl daemon-reload && systemctl enable --now firewall.service"
     end
@@ -318,8 +320,32 @@ class Hetzner::Instance::CloudInitGenerator
 
   private def format_additional_commands(commands)
     commands.map do |command|
-      command.includes?("\n") ? format_multiline_command(command) : command
+      command.includes?("\n") ? format_multiline_command(command) : self.class.runcmd_item(command)
     end
+  end
+
+  # A command is written into the `runcmd` list as it is, where YAML reads it before any shell
+  # does: `curl -H "Accept: text/plain" ...` is a mapping there, `[ -f /x ] && rm /x` does not
+  # parse, and either one makes cloud-init drop the whole list, the k3s setup included.
+  #
+  # Quoted only when YAML would not hand the command back as it was written, so that a command
+  # YAML already read whole renders exactly as before and no cloud-init, nor the autoscaler
+  # configuration built from it, changes for it. A command that already carries its own YAML
+  # quotes is left alone. One kind of command that ran before is quoted now: one with a ` #`
+  # in it, which YAML cut off as a comment. Harmless for a trailing comment, not for
+  # `echo "a # b" > file`.
+  def self.runcmd_item(command : String) : String
+    parsed = begin
+      YAML.parse("- #{command}")[0].raw
+    rescue YAML::ParseException
+      nil
+    end
+
+    return command if parsed == command.strip
+    return command if parsed.is_a?(Array)
+    return command if parsed.is_a?(String) && (command.starts_with?('"') || command.starts_with?('\''))
+
+    command.to_json
   end
 
   private def format_multiline_command(command)
