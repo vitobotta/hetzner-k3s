@@ -26,7 +26,10 @@ class Configuration::Validators::AddonsConfig::ClusterAutoscaler
   end
 
   # Read only once the cluster is up, so a wrong path used to fail at the very end of `create`.
+  # Not read at all with the addon switched off, so a stale path is no reason to stop then.
   private def validate_local_manifest_path
+    return unless cluster_autoscaler.enabled?
+
     path = cluster_autoscaler.local_manifest_path
     return if path.nil? || File.file?(path)
 

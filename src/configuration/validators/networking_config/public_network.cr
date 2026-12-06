@@ -26,11 +26,11 @@ class Configuration::Validators::NetworkingConfig::PublicNetwork
   private def validate_hetzner_ips_query_server_url
     return unless settings.networking.local_firewall_in_effect?
 
-    # Blank is as good as missing: the firewall script would ask "/ips" of no host at all.
-    url = public_network.hetzner_ips_query_server_url.to_s.strip
-    return if url.starts_with?("http://") || url.starts_with?("https://")
+    # Blank is as good as missing: the firewall script would ask "/ips" of no host at all. No
+    # scheme is asked for, because the script hands the value to curl, which takes a bare host.
+    return unless public_network.hetzner_ips_query_server_url.to_s.strip.empty?
 
-    errors << "networking.public_network.hetzner_ips_query_server_url must be set to an http:// or https:// URL when the private network is disabled and the local firewall is used"
+    errors << "networking.public_network.hetzner_ips_query_server_url must be set when the private network is disabled and the local firewall is used"
   end
 
   # Without a public address only the private one is left, so it has to be the one to connect to.

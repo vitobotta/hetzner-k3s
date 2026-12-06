@@ -328,9 +328,12 @@ class Hetzner::Instance::CloudInitGenerator
   # does: `curl -H "Accept: text/plain" ...` is a mapping there, `[ -f /x ] && rm /x` does not
   # parse, and either one makes cloud-init drop the whole list, the k3s setup included.
   #
-  # Quoted only when YAML would not hand the command back, so that every command that works
-  # today renders exactly as before and no cloud-init, nor the autoscaler configuration built
-  # from it, changes for it. A command that already carries its own YAML quotes is left alone.
+  # Quoted only when YAML would not hand the command back as it was written, so that a command
+  # YAML already read whole renders exactly as before and no cloud-init, nor the autoscaler
+  # configuration built from it, changes for it. A command that already carries its own YAML
+  # quotes is left alone. One kind of command that ran before is quoted now: one with a ` #`
+  # in it, which YAML cut off as a comment. Harmless for a trailing comment, not for
+  # `echo "a # b" > file`.
   def self.runcmd_item(command : String) : String
     parsed = begin
       YAML.parse("- #{command}")[0].raw

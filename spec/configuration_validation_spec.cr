@@ -74,6 +74,12 @@ describe Configuration::UnknownKeys do
     ])
   end
 
+  it "leaves out a key that only holds an anchor for other parts of the file" do
+    yaml = RoutingSpec.config.sub("cluster_name: routing-test", "cluster_name: routing-test\nx-pool-defaults: &pool\n  instance_type: cpx22")
+
+    Configuration::Main.from_yaml(yaml).unknown_keys.should be_empty
+  end
+
   it "has the loader warn about it without stopping" do
     yaml = RoutingSpec.config.sub("cluster_name: routing-test", "cluster_name: routing-test\nk3s_verison: v1.30.0+k3s1")
 
@@ -345,21 +351,23 @@ describe Configuration::Validators::NodePoolConfig::Location do
 end
 
 describe Configuration::Validators::NetworkingConfig::PublicNetwork do
-  it "wants a real URL for the IP query server when the local firewall is in effect" do
-    ["", "   ", "ips.example.com"].each do |url|
+  it "wants an IP query server when the local firewall is in effect" do
+    ["", "   "].each do |url|
       yaml = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: \"#{url}\"")
       settings = Configuration::Main.from_yaml(yaml)
       errors = [] of String
 
       Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
 
-      errors.join.should contain("networking.public_network.hetzner_ips_query_server_url must be set to an http:// or https:// URL")
+      errors.join.should contain("networking.public_network.hetzner_ips_query_server_url must be set when the private network is disabled")
     end
   end
 
-  it "accepts one, and asks for none with a private network" do
-    yaml = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: https://ips.example.com")
-    [yaml, RoutingSpec.config(true)].each do |config|
+  # Without a scheme too: the firewall script gives the value to curl, which takes a bare host.
+  it "accepts one, with or without a scheme, and asks for none with a private network" do
+    with_scheme = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: https://ips.example.com")
+    bare = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: ips.example.com:8080")
+    [with_scheme, bare, RoutingSpec.config(true)].each do |config|
       settings = Configuration::Main.from_yaml(config)
       errors = [] of String
 
@@ -379,6 +387,13 @@ describe Configuration::Validators::AddonsConfig::ClusterAutoscaler do
 
     errors = [] of String
     model = Configuration::Models::AddonsConfig::ClusterAutoscaler.from_yaml("local_manifest_path: #{__FILE__}")
+    Configuration::Validators::AddonsConfig::ClusterAutoscaler.new(errors, model).validate
+    errors.should be_empty
+  end
+
+  it "does not look for a manifest the disabled addon will never read" do
+    errors = [] of String
+    model = Configuration::Models::AddonsConfig::ClusterAutoscaler.from_yaml("enabled: false\nlocal_manifest_path: /nonexistent/autoscaler.yaml")
     Configuration::Validators::AddonsConfig::ClusterAutoscaler.new(errors, model).validate
     errors.should be_empty
   end
