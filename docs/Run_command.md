@@ -52,9 +52,9 @@ hetzner-k3s run --config cluster.yaml --script fix-ssh.sh --instance "my-cluster
 
 ## Exit Status
 
-`run` exits with status 0 only when the command or script succeeded on every node. If it failed on a node, or a node could not be reached, the summary at the end lists those nodes and the exit status is 1, so a pipeline can rely on it. The output of each node is printed in one piece, under the name of the node.
+`run` exits with status 0 when the command or script succeeded on every node. If it failed on a node, or a node could not be reached, the summary at the end names those nodes and the exit status is 1, so a pipeline can rely on it. Any answer other than `continue` at the prompt cancels the run before anything is executed, and that ends with status 0 as well. The output of each node is printed in one piece, under the name of the node.
 
-A script is copied to a temporary file on the node, run from there and then removed. It can be up to 90 KB.
+A script is copied to a temporary file on the node, run from there and then removed. It can be up to 90 KB, and so can a command.
 
 ## Examples
 
@@ -96,11 +96,10 @@ When using `--command`, hetzner-k3s:
 
 When using `--script`, hetzner-k3s:
 1. Validates the script file exists and is readable
-2. Uploads the script to `/tmp/<script-name>` on each instance
-3. Makes the script executable
-4. Executes the script
-5. Captures and displays the output
-6. Automatically cleans up by removing the uploaded script file
+2. Copies the script to a temporary file on each instance. `mktemp` picks the name, so `$0` in the script is not the name of your file
+3. Runs it with `bash`
+4. Captures and displays the output
+5. Removes the temporary file, whether the script succeeded or not
 
 ### Parallel Execution
 
@@ -154,7 +153,7 @@ Command completed successfully
 
 - Commands and scripts are executed with the permissions of the SSH user
 - Use `sudo` within commands/scripts when root privileges are required
-- Scripts are uploaded to `/tmp/` and executed from there, then automatically cleaned up
+- Scripts are copied to a temporary file that only the SSH user can read, run from there, and removed afterwards
 - Ensure your script files have appropriate permissions and are secure
 
 ## Use Cases

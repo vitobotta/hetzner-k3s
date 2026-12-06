@@ -106,20 +106,20 @@ networking:
 datastore:
   mode: etcd # etcd (default) or external
   external_datastore_endpoint: postgres://....
-#  etcd:
-#    # etcd snapshot configuration (optional)
-#    snapshot_retention: 24
-#    snapshot_schedule_cron: "0 * * * *"
-#
-#    # S3 snapshot configuration (optional)
-#    s3_enabled: false
-#    s3_endpoint: "" # Can also be set with ETCD_S3_ENDPOINT in the environment or the .env file
-#    s3_region: "" # Can also be set with ETCD_S3_REGION in the environment or the .env file
-#    s3_bucket: "" # Can also be set with ETCD_S3_BUCKET in the environment or the .env file
-#    s3_access_key: "" # Can also be set with ETCD_S3_ACCESS_KEY in the environment or the .env file
-#    s3_secret_key: "" # Can also be set with ETCD_S3_SECRET_KEY in the environment or the .env file
-#    s3_folder: ""
-#    s3_force_path_style: false
+  # etcd:
+  #   # etcd snapshot configuration (optional)
+  #   snapshot_retention: 24
+  #   snapshot_schedule_cron: "0 * * * *"
+  #
+  #   # S3 snapshot configuration (optional)
+  #   s3_enabled: false
+  #   s3_endpoint: "" # Can also be set with ETCD_S3_ENDPOINT in the environment or the .env file
+  #   s3_region: "" # Can also be set with ETCD_S3_REGION in the environment or the .env file
+  #   s3_bucket: "" # Can also be set with ETCD_S3_BUCKET in the environment or the .env file
+  #   s3_access_key: "" # Can also be set with ETCD_S3_ACCESS_KEY in the environment or the .env file
+  #   s3_secret_key: "" # Can also be set with ETCD_S3_SECRET_KEY in the environment or the .env file
+  #   s3_folder: ""
+  #   s3_force_path_style: false
 
 schedule_workloads_on_masters: false # set to true to allow pods to be scheduled on master nodes (useful for small clusters)
 
@@ -292,7 +292,7 @@ chmod 600 .env
 Two different firewalls exist and they are independent:
 
 - `use_hetzner_firewall` (default `true`) is Hetzner's own cloud firewall. The tool creates one per cluster, names it after the cluster, attaches it to every server through the label `cluster=<name>`, and passes the name to the autoscaler so new nodes get it too.
-- `use_local_firewall` (default `false`) is the nftables script the tool installs inside the nodes instead.
+- `use_local_firewall` (default `false`) is the iptables and ipset script the tool installs inside the nodes instead.
 
 Hetzner limits firewalls and rules per project and recommends them only for servers with public IP addresses, which matters when you run many clusters or many nodes that only have private IPs. Setting `use_hetzner_firewall: false` creates and updates nothing, omits the autoscaler variable, and deletes a firewall left over from an earlier run:
 
@@ -302,7 +302,7 @@ networking:
     use_hetzner_firewall: false
 ```
 
-With both settings off the nodes have no filtering at all, so anything reachable on a public address is open. Combine it with `use_local_firewall: true` if you want filtering without consuming the Hetzner quota, which works only without a private network: the local firewall is never installed when `private_network.enabled` is true, whatever `use_local_firewall` says. In that case the Hetzner firewall is the only one the tool offers, `create` says so, and it creates the Hetzner firewall unless `use_hetzner_firewall` is false. `delete` removes a firewall if one still exists.
+With both settings off the nodes have no filtering at all, so anything reachable on a public address is open. Combine it with `use_local_firewall: true` if you want filtering without consuming the Hetzner quota, which works only without a private network: the local firewall is never installed when `private_network.enabled` is true, whatever `use_local_firewall` says. In that case the Hetzner firewall is the only one the tool offers, `create` says so, and it creates the Hetzner firewall unless `use_hetzner_firewall` is false. `delete` removes the Hetzner firewall, except on a cluster without a private network that uses the local firewall: a Hetzner firewall left over from before that switch stays in the project.
 
 ### IPv6 instead of a public IPv4
 
@@ -527,7 +527,7 @@ If you need to bypass the validation that your current IP is included in the all
 
 The configuration is checked before anything is created. A key that hetzner-k3s does not know, such as a misspelled setting or one placed in the wrong section, is reported as a warning with its full path (`networking.ssh.use_ssh_agent is not a setting hetzner-k3s knows, so it is ignored`). The run continues, since the setting simply keeps its default, so read the warnings on the first run of a new configuration.
 
-`create` can be run again at any time. If a server cannot be created, or a node fails its setup, the command names the node, exits with status 1, and the next run picks up where it stopped.
+`create` can be run again at any time. If a server does not come up, or a node fails its setup, the command names the node, exits with status 1, and the next run picks up where it stopped. A request that Hetzner refuses for the moment, such as a server type that is sold out, is retried without end.
 
 This process will take a few minutes, depending on how many master and worker nodes you have.
 
@@ -887,7 +887,7 @@ It is opt-in and destructive, so it asks first:
 - `--dry-run` lists them and stops
 - `--force` applies without asking, which is what CI needs, since there is no terminal there. Without a terminal and without `--force` nothing is removed and the nodes are only listed.
 
-What it will not touch: masters (the expected set contains them even though `create` does not reconcile master counts), autoscaled nodes, which the autoscaler labels with `hcloud/node-group` on the server (the node object carries no such label, so they are looked up per autoscaling pool and matched by name prefix), external nodes of pools that are still in the configuration, and anything the configuration still renders. A node that does not manage its hostname reports the machine's own hostname, so a node with no server of this cluster that is not named like one of its workers is left alone as well, even after its pool is removed. Note that renaming a pool therefore replaces all of its nodes, since every old name drops out of the expected set.
+What it will not touch: masters (they are recognised by name and reported, never removed, even after `masters_pool.instance_count` is lowered), autoscaled nodes, which the autoscaler labels with `hcloud/node-group` on the server (the node object carries no such label, so they are looked up per autoscaling pool and matched by name prefix), external nodes of pools that are still in the configuration, and anything the configuration still renders. A node that does not manage its hostname reports the machine's own hostname, so a node with no server of this cluster that is not named like one of its workers is left alone as well, even after its pool is removed. Note that renaming a pool therefore replaces all of its nodes, since every old name drops out of the expected set.
 
 Each node is cordoned first, then drained with `--ignore-daemonsets --delete-emptydir-data --timeout=10m`, then its instance is deleted. If a drain fails or times out, the instance is kept, the remaining nodes are still processed, and the run ends non-zero, so a later `create` finishes the job. An external node of a pool you removed is drained and removed from the cluster like any other, but nothing is deleted through the Hetzner API.
 

@@ -49,7 +49,7 @@ DEBUG=true hetzner-k3s create --config cluster_config.yaml
 
 This will provide more detailed output, which can help you identify the root of the problem. It also prints the stack trace of an error that is otherwise reported as one line.
 
-The debug output does not include the kubeconfig or the k3s token, so it can be attached to an issue. Releases from before December 6, 2026 did print both: check the output of an older version for a `client-key-data` line and for `K3S_TOKEN` before sharing it.
+The debug output does not include the kubeconfig or the k3s token, so it can be attached to an issue. Version 2.21.0 and older did print both: check the output of an older version for a `client-key-data` line and for `K3S_TOKEN` before sharing it.
 
 ### Create Appears to Hang on an Instance
 

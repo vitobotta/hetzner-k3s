@@ -22,7 +22,7 @@ Key commands:
 - `crystal build src/hetzner-k3s.cr`: build debug binary
 - `crystal build src/hetzner-k3s.cr --release`: build release binary
 - `crystal build src/hetzner-k3s.cr --release --static`: static Linux build, the form CI ships
-- `crystal spec`: offline spec suite (47 spec files, 544 examples, about 5 s)
+- `crystal spec`: offline spec suite (47 spec files, 555 examples, about 5 s)
 - `crystal tool format --check <files>`: formatting check on the files you touched only
 - `mkdocs build --strict`: build the docs site
 
@@ -56,7 +56,7 @@ docker compose run --rm --no-deps -T hetzner-k3s crystal spec
 
 `spec/routing_spec_helper.cr` runs the generated shell with stubbed `curl`, `ip`,
 `ssh`, `systemctl` and `journalctl`, and writes to a temporary directory. No API
-token, no network, no cluster: 47 spec files, 544 examples, about 5 s. `spec/docs_configuration_spec.cr`
+token, no network, no cluster: 47 spec files, 555 examples, about 5 s. `spec/docs_configuration_spec.cr`
 reads the YAML samples in `docs/` and `README.md` with the real models, so a
 sample with a setting in the wrong place fails the suite.
 
@@ -68,12 +68,13 @@ long time, and is never the right way to verify a change.
 next to the four binary builds (macOS amd64 and arm64, Linux amd64 and arm64).
 `release.yml` calls that workflow, so a failing spec stops a release too. Still
 run `crystal spec` yourself and report the example count: the container compiles
-with 1.14.0, and CI is the only place the two versions are both exercised.
+with 1.14.0 and CI with 1.20.2, so a change has to pass in both places.
 
 To run the suite on the CI version before pushing, from a copy of the tree so
 that the container's `lib/` is left alone:
 
 ```bash
+rm -rf /tmp/hk3s-1202 && mkdir -p /tmp/hk3s-1202
 git archive HEAD | tar -x -C /tmp/hk3s-1202
 docker run --rm -v /tmp/hk3s-1202:/src -w /src crystallang/crystal:1.20.2 \
   sh -c 'shards install && crystal spec'

@@ -40,6 +40,12 @@ module DocsConfigurationSpec
     found
   end
 
+  # A sample with its commented settings switched on, one line at a time: `# key: value` and
+  # `# - item` lose their `# `. Prose in a comment has no such shape and stays a comment.
+  def self.uncommented(yaml : String) : String
+    yaml.lines.map { |line| line.sub(/\A(\s*)# ?(?=\s*(- )?[a-z_]+:( |\z))/, "\\1") }.join("\n")
+  end
+
   def self.mapping(yaml : String) : Hash(YAML::Any, YAML::Any)?
     YAML.parse(yaml).as_h?
   rescue YAML::ParseException
@@ -62,13 +68,13 @@ describe "configuration samples in the docs" do
 
         complete += 1
         # Commented settings are part of the sample: read them as if they were switched on.
-        [yaml, yaml.gsub(/^(\s*)# ?(\s*[a-z_]+:.*)$/m) { "#{$1}#{$2}" }].each do |variant|
+        [yaml, DocsConfigurationSpec.uncommented(yaml)].each do |variant|
           begin
             unknown = Configuration::Main.from_yaml(variant).unknown_keys
             problems << "#{DocsConfigurationSpec.name(path, line)}: #{unknown.join(", ")}" unless unknown.empty?
           rescue ex : YAML::ParseException
             # The second variant is a guess at what uncommenting gives, and may not parse.
-            problems << "#{DocsConfigurationSpec.name(path, line)}: #{ex.message}" if variant == yaml
+            problems << "#{DocsConfigurationSpec.name(path, line)}: #{ex.message}"
           end
         end
       end

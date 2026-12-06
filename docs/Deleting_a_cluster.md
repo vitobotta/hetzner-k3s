@@ -22,7 +22,7 @@ Without a terminal and without `--force`, `delete` stops with exit status 1 inst
 
 ### What Gets Deleted
 
-Servers are deleted only when their Hetzner labels say they belong to this cluster (`cluster=<cluster name>`, or the node group label of one of its autoscaled pools). A server that only shares a name with a node is left alone and reported. If a server cannot be deleted, the command says which one, exits with status 1, and can be run again.
+Servers are deleted only when their Hetzner labels say they belong to this cluster (`cluster=<cluster name>`, or the node group label of one of its autoscaled pools), or when Kubernetes names them as the server one of its nodes runs on. A server that only shares a name with a node is left alone, and named again at the end of the command. If a server cannot be deleted, the command says which one, exits with status 1, and can be run again.
 
 ### Resources Not Automatically Deleted
 
