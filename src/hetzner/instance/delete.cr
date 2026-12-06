@@ -10,8 +10,13 @@ class Hetzner::Instance::Delete
   private getter hetzner_client : Hetzner::Client
   private getter settings : Configuration::Main
   private getter instance_finder : Hetzner::Instance::Find
+  # The server ID Kubernetes has for the node of this name, when the name came from there.
+  private getter node_server_id : Int64?
 
-  def initialize(@settings, @hetzner_client, @instance_name)
+  # Whether a server of this name was found and left running, for not being part of the cluster.
+  getter? left_alone : Bool = false
+
+  def initialize(@settings, @hetzner_client, @instance_name, @node_server_id = nil)
     @instance_finder = Hetzner::Instance::Find.new(@settings, @hetzner_client, @instance_name)
   end
 
@@ -19,7 +24,7 @@ class Hetzner::Instance::Delete
     instance = instance_finder.run
 
     return handle_missing_instance unless instance
-    return handle_foreign_instance unless instance.belongs_to?(settings.cluster_name, settings.autoscaler_node_group_names)
+    return handle_foreign_instance unless part_of_cluster?(instance)
 
     log_line "Deleting instance #{instance_name}..."
     delete_instance(instance.id)
@@ -33,9 +38,20 @@ class Hetzner::Instance::Delete
     instance_name
   end
 
+  # By its labels, or because the cluster itself says so: a node of this cluster whose provider ID
+  # is this very server. The second covers a server the autoscaler created for a pool that has
+  # since been removed from the configuration or renamed in it: its only label is a node group
+  # this configuration no longer names.
+  private def part_of_cluster?(instance : Hetzner::Instance) : Bool
+    return true if instance.belongs_to?(settings.cluster_name, settings.autoscaler_node_group_names)
+
+    !node_server_id.nil? && instance.id == node_server_id
+  end
+
   # The name came from the configuration or from a Kubernetes node, and names are not unique to
   # a cluster: this server is somebody else's.
   private def handle_foreign_instance
+    @left_alone = true
     log_line "Instance #{instance_name} is not labelled as part of the #{settings.cluster_name} cluster, leaving it alone"
     instance_name
   end

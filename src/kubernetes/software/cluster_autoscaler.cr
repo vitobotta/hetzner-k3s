@@ -121,9 +121,10 @@ class Kubernetes::Software::ClusterAutoscaler
   end
 
   private def build_node_pool_name(pool : Configuration::Models::WorkerNodePool) : String
-    name = pool.name
-    raise "Worker node pool name cannot be nil" unless name
-    pool.include_cluster_name_as_prefix ? "#{settings.cluster_name}-#{name}" : name
+    raise "Worker node pool name cannot be nil" unless pool.name
+
+    # The one formula: `delete` and `create` recognise an autoscaled server by this name.
+    settings.autoscaler_node_group_name(pool)
   end
 
   private def autoscaler_config_args : Array(String)

@@ -19,27 +19,11 @@ module Cluster
     def initialize(@configuration)
     end
 
-    protected def detect_instances_node_names_only
-      instances = detect_instances_with_kubectl_node_names_only
-      return instances unless instances.empty?
-
-      detect_instances_with_hetzner_api_node_names_only
-    end
-
     protected def detect_instances_with_ips
       instances = detect_instances_with_kubectl_with_ips
       return instances unless instances.empty?
 
       detect_instances_with_hetzner_api_with_ips
-    end
-
-    private def detect_instances_with_kubectl_node_names_only
-      result = run_shell_command("kubectl get nodes -o=custom-columns=NAME:.metadata.name --request-timeout=10s 2>/dev/null", configuration.kubeconfig_path, settings.hetzner_token, abort_on_error: false, print_output: false)
-      return [] of String unless result.success?
-
-      lines = result.output.split("\n")
-      lines = lines[1..] if lines.size > 1 && lines[0].includes?("NAME")
-      lines.reject(&.empty?)
     end
 
     private def detect_instances_with_kubectl_with_ips

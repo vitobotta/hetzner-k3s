@@ -36,8 +36,17 @@ class Cluster::Delete
 
     delete_resources
     remove_kubeconfig
+    report_instances_left_alone
 
     log_line "Cluster #{settings.cluster_name} deleted"
+  end
+
+  # Said again at the end, where it is read: a server that was left running is still billed.
+  private def report_instances_left_alone
+    names = instance_deletors.select(&.left_alone?).map(&.instance_name)
+    return if names.empty?
+
+    puts "\nWARNING: #{names.size} server(s) with the name of a node of this cluster were left running, because neither their labels nor Kubernetes mark them as part of it: #{names.join(", ")}. Delete them in the Hetzner console if they are yours.".colorize(:yellow)
   end
 
   # The protection is checked first: there is no point in typing the name of a cluster that
@@ -99,8 +108,17 @@ class Cluster::Delete
   private def abort_on_failed_instances(failed_instances : Array(String))
     return if failed_instances.empty?
 
-    puts "\nAborting: #{failed_instances.size} instance(s) could not be deleted, see the errors above. Nothing else was removed, and the kubeconfig was kept. Run delete again to finish.".colorize(:red)
+    puts "\nAborting: #{failed_instances.size} instance(s) could not be deleted, see the errors above. #{self.class.kept_after_failed_instances(settings.create_load_balancer_for_the_kubernetes_api)} Run delete again to finish.".colorize(:red)
     exit 1
+  end
+
+  # What a `delete` that stops at the servers has and has not removed. The load balancer goes
+  # before the servers, so the kubeconfig that is kept answers through a master only.
+  def self.kept_after_failed_instances(load_balancer : Bool) : String
+    kept = "The network, the firewall, the placement groups and the SSH key were not removed, and the kubeconfig was kept."
+    return kept unless load_balancer
+
+    "#{kept} The load balancer of the API is gone already, so use one of the master contexts of the kubeconfig."
   end
 
   # hetzner-k3s cannot remove nodes from the tailnet on its own. Stale Tailscale
@@ -281,11 +299,12 @@ class Cluster::Delete
     ).run
   end
 
-  private def create_instance_deleter(instance_name)
+  private def create_instance_deleter(instance_name, node_server_id : Int64? = nil)
     Hetzner::Instance::Delete.new(
       settings: settings,
       hetzner_client: hetzner_client,
-      instance_name: instance_name
+      instance_name: instance_name,
+      node_server_id: node_server_id
     )
   end
 
@@ -325,15 +344,14 @@ class Cluster::Delete
   # configuration (above) does not know autoscaled nodes or pools removed from it, Kubernetes
   # does not know a server whose node never joined or was deleted, and it knows nothing at all
   # when the API is down. The Hetzner listing is therefore always consulted, not only as a
-  # fallback. Whatever the source, `Hetzner::Instance::Delete` only removes a server labelled
-  # as part of this cluster.
+  # fallback. Whatever the source, `Hetzner::Instance::Delete` only removes a server that is
+  # part of this cluster: by its labels, or by being the server a node of the cluster runs on.
   private def detect_nodes
-    node_names = detect_instances_with_kubectl_node_names_only
     external_node_names = detect_external_node_names
 
-    node_names.each do |node_name|
+    kubernetes_server_ids.each do |node_name, server_id|
       next if external_node_names.includes?(node_name)
-      add_instance_deletor(node_name) unless instance_deletor_exists?(node_name)
+      add_instance_deletor(node_name, server_id) unless instance_deletor_exists?(node_name)
     end
 
     delete_external_node_objects(external_node_names)
@@ -341,6 +359,35 @@ class Cluster::Delete
     detect_instances_with_hetzner_api_node_names_only.each do |instance_name|
       add_instance_deletor(instance_name) unless instance_deletor_exists?(instance_name)
     end
+  end
+
+  # The nodes Kubernetes knows, each with the ID of the Hetzner server it runs on.
+  private def kubernetes_server_ids : Hash(String, Int64?)
+    result = run_shell_command(
+      "kubectl get nodes --no-headers -o=custom-columns=NAME:.metadata.name,PROVIDER:.spec.providerID --request-timeout=10s 2>/dev/null",
+      configuration.kubeconfig_path,
+      settings.hetzner_token,
+      abort_on_error: false,
+      print_output: false
+    )
+    return {} of String => Int64? unless result.success?
+
+    self.class.server_ids_by_node(result.output)
+  end
+
+  # From `NAME PROVIDER` lines. The provider ID of a Hetzner Cloud node is `hcloud://<server id>`;
+  # a node without one, or with another scheme (`hrobot://`), has no server ID here.
+  def self.server_ids_by_node(output : String) : Hash(String, Int64?)
+    ids = {} of String => Int64?
+
+    output.each_line do |line|
+      fields = line.split
+      next if fields.empty? || fields[0] == "NAME"
+
+      ids[fields[0]] = fields[1]?.try(&.lchop?("hcloud://")).try(&.to_i64?)
+    end
+
+    ids
   end
 
   # Query Kubernetes for nodes labeled hetzner-k3s.io/external=true so they
@@ -381,7 +428,7 @@ class Cluster::Delete
     log_line "Deleted #{node_names.size} external node object(s) from the cluster"
   end
 
-  private def add_instance_deletor(instance_name)
-    instance_deletors << Hetzner::Instance::Delete.new(settings: settings, hetzner_client: hetzner_client, instance_name: instance_name)
+  private def add_instance_deletor(instance_name, node_server_id : Int64? = nil)
+    instance_deletors << create_instance_deleter(instance_name, node_server_id)
   end
 end

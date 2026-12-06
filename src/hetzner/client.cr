@@ -16,6 +16,8 @@ class Hetzner::Client
   PAGE_SIZE = 50
   # A stop for a listing whose pagination never ends: 200 pages are 10,000 resources.
   MAX_PAGES = 200
+  # How often one page of a listing is asked for before the listing is given up on.
+  PAGE_ATTEMPTS = 3
   # The longest single wait on a 429. The limit refills continuously (one request a second at
   # the default 3600 an hour), so waiting for the full reset, up to an hour, is never needed.
   MAX_RATE_LIMIT_WAIT = 60.seconds
@@ -24,6 +26,8 @@ class Hetzner::Client
 
   private getter api_url : String = "https://api.hetzner.cloud/v1"
   private getter mutex : Mutex = Mutex.new
+  # When the API said to come back, shared by every fibre using this client.
+  @rate_limited_until : Time?
   private getter connect_timeout : Time::Span = 10.seconds
   private getter read_timeout : Time::Span = 30.seconds
   private getter write_timeout : Time::Span = 30.seconds
@@ -99,12 +103,14 @@ class Hetzner::Client
   # default, so a single `get` silently misses whatever comes after. `key` is the name of the
   # array in the response ("servers", "placement_groups"). Raises `Error` when a page cannot be
   # fetched, because a partial list read as a complete one is how resources get left behind.
+  # Each page gets PAGE_ATTEMPTS tries first: the callers are in the middle of a `create` or a
+  # `delete`, where one 502 should not be what ends the command.
   def get_all(path : String, key : String, params : Hash(Symbol, String) = {} of Symbol => String) : Array(JSON::Any)
     items = [] of JSON::Any
     page = 1
 
     MAX_PAGES.times do
-      success, response = get(path, params.merge({:page => page.to_s, :per_page => PAGE_SIZE.to_s}))
+      success, response = get_page(path, params, page)
       raise Error.new("Failed to list #{path} #{params.values.join(", ")}: #{response}".squeeze(' ')) unless success
 
       body = JSON.parse(response)
@@ -117,6 +123,22 @@ class Hetzner::Client
     end
 
     raise Error.new("Listing #{path} did not end after #{MAX_PAGES} pages")
+  end
+
+  private def get_page(path : String, params : Hash(Symbol, String), page : Int32) : Tuple(Bool, String)
+    attempt = 0
+
+    loop do
+      attempt += 1
+      success, response = get(path, params.merge({:page => page.to_s, :per_page => PAGE_SIZE.to_s}))
+      return {success, response} if success || attempt >= PAGE_ATTEMPTS
+
+      sleep page_retry_pause
+    end
+  end
+
+  protected def page_retry_pause : Time::Span
+    2.seconds
   end
 
   def post(path, params = {} of KeyType => ValueType)
@@ -158,12 +180,31 @@ class Hetzner::Client
     }
   end
 
+  # Notes when requests may go out again. One time for the whole client and no sleep under the
+  # lock: fibres that are refused together then wait together, where each used to take its own
+  # turn at waiting, a minute after the one before it.
   private def handle_rate_limit(response)
+    now = Time.utc
     # From the raw response: its headers are case insensitive, the hash Crest builds is not.
-    wait = self.class.rate_limit_wait(response.http_client_res.headers["RateLimit-Reset"]?, Time.utc)
+    wait = self.class.rate_limit_wait(response.http_client_res.headers["RateLimit-Reset"]?, now)
 
-    puts "[Hetzner API] Rate limit hit, waiting #{wait.total_seconds.to_i} seconds before trying again..."
-    sleep(wait)
+    mutex.synchronize do
+      current = @rate_limited_until
+      puts "[Hetzner API] Rate limit hit, waiting #{wait.total_seconds.to_i} seconds before trying again..." if current.nil? || current <= now
+      @rate_limited_until = self.class.later_of(current, now + wait)
+    end
+  end
+
+  def self.later_of(current : Time?, candidate : Time) : Time
+    current && current > candidate ? current : candidate
+  end
+
+  private def wait_out_rate_limit
+    resume_at = @rate_limited_until
+    return unless resume_at
+
+    remaining = resume_at - Time.utc
+    sleep(remaining) if remaining > 0.seconds
   end
 
   # How long to wait after a 429: until the reset the API names, but at least a second (a reset in
@@ -178,15 +219,11 @@ class Hetzner::Client
 
   private def with_rate_limit
     while true
+      wait_out_rate_limit
       response = with_network_retry { yield }
+      return response unless response.status_code == 429
 
-      if response.status_code == 429
-        mutex.synchronize do
-          handle_rate_limit(response)
-        end
-      else
-        return response
-      end
+      handle_rate_limit(response)
     end
   end
 

@@ -1,4 +1,5 @@
 require "./routing_spec_helper"
+require "../src/cluster/delete"
 require "../src/cluster/node_detection"
 require "../src/cluster/placement_group_manager"
 require "../src/hetzner/instance/delete"
@@ -23,9 +24,15 @@ module HetznerApiSpec
     property failing_page : Int32? = nil
     property endless = false
     property post_fails = false
+    # Requests that fail before the API answers again.
+    property failures_left = 0
 
     def initialize
       super("fake-token")
+    end
+
+    protected def page_retry_pause : Time::Span
+      0.seconds
     end
 
     def get(path, params : Hash = {} of Symbol => String | Bool | Nil)
@@ -34,6 +41,11 @@ module HetznerApiSpec
 
       page = (query["page"]? || "1").to_i
       return {false, %({"error": {"code": "server_error"}})} if failing_page == page
+
+      if failures_left > 0
+        @failures_left -= 1
+        return {false, "Bad Gateway"}
+      end
 
       key = path.lchop("/")
       return {true, %({"#{key}": [{"id": #{page}, "name": "item#{page}"}], "meta": {"pagination": {"next_page": #{page + 1}}}})} if endless
@@ -136,6 +148,24 @@ describe Hetzner::Client do
     expect_raises(Hetzner::Client::Error, "Failed to list /servers") do
       client.get_all("/servers", "servers")
     end
+
+    client.requests.map(&.[1]["page"]).should eq(["1", "2", "2", "2"])
+  end
+
+  it "asks again for a page that failed, and returns the whole listing when the API recovers" do
+    client = HetznerApiSpec::Client.new
+    client.servers = (1..3).map { |index| HetznerApiSpec.server("node#{index}") }
+    client.failures_left = 2
+
+    client.get_all("/servers", "servers").size.should eq(3)
+  end
+
+  it "keeps the later of two times to wait for, so fibres refused together wait together" do
+    now = Time.utc(2026, 1, 1)
+
+    Hetzner::Client.later_of(nil, now).should eq(now)
+    Hetzner::Client.later_of(now + 30.seconds, now).should eq(now + 30.seconds)
+    Hetzner::Client.later_of(now, now + 30.seconds).should eq(now + 30.seconds)
   end
 
   it "stops on a listing whose pagination never ends" do
@@ -227,17 +257,70 @@ describe Hetzner::Instance::Delete do
     end
   end
 
-  it "leaves alone a server that only shares the name" do
+  it "leaves alone a server that only shares the name, and says so" do
     RoutingSpec.with_loader(HetznerApiSpec.autoscaling_config) do |loader|
       [{} of String => String, {"cluster" => "other"}, {"hcloud/node-group" => "other-auto"}].each do |labels|
         client = HetznerApiSpec::Client.new
         client.servers = [HetznerApiSpec.server("routing-test-worker1", labels)]
 
-        Hetzner::Instance::Delete.new(loader.settings, client, instance_name: "routing-test-worker1").run
+        deletion = Hetzner::Instance::Delete.new(loader.settings, client, instance_name: "routing-test-worker1")
+        deletion.run
 
         client.deleted.should be_empty
+        deletion.left_alone?.should be_true
       end
     end
+  end
+
+  # Its only label is a node group the configuration no longer names. Kubernetes still knows
+  # which server the node runs on, and that is the cluster's own word for it.
+  it "deletes the server of an autoscaled pool that was removed from the configuration" do
+    RoutingSpec.with_loader do |loader|
+      client = HetznerApiSpec::Client.new
+      client.servers = [HetznerApiSpec.server("routing-test-gone-1", {"hcloud/node-group" => "routing-test-gone"})]
+
+      deletion = Hetzner::Instance::Delete.new(loader.settings, client, instance_name: "routing-test-gone-1", node_server_id: 5_000_000_000_i64)
+      deletion.run
+
+      client.deleted.should eq(["/servers/5000000000"])
+      deletion.left_alone?.should be_false
+    end
+  end
+
+  it "leaves that server alone when the node of this name runs on another server" do
+    RoutingSpec.with_loader do |loader|
+      client = HetznerApiSpec::Client.new
+      client.servers = [HetznerApiSpec.server("routing-test-gone-1", {"hcloud/node-group" => "routing-test-gone"})]
+
+      Hetzner::Instance::Delete.new(loader.settings, client, instance_name: "routing-test-gone-1", node_server_id: 42_i64).run
+
+      client.deleted.should be_empty
+    end
+  end
+end
+
+describe Cluster::Delete do
+  it "reads the server of each node from its provider ID" do
+    output = <<-TEXT
+    routing-test-master1   hcloud://5000000000
+    routing-test-auto-1    hcloud://77
+    robot-node             hrobot://123
+    joining-node           <none>
+
+    TEXT
+
+    Cluster::Delete.server_ids_by_node(output).should eq({
+      "routing-test-master1" => 5_000_000_000_i64,
+      "routing-test-auto-1"  => 77_i64,
+      "robot-node"           => nil,
+      "joining-node"         => nil,
+    })
+    Cluster::Delete.server_ids_by_node("").should be_empty
+  end
+
+  it "says what is left when the servers could not all be deleted" do
+    Cluster::Delete.kept_after_failed_instances(false).should_not contain("load balancer")
+    Cluster::Delete.kept_after_failed_instances(true).should contain("The load balancer of the API is gone already")
   end
 end
 
