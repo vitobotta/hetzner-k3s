@@ -70,7 +70,7 @@ This visual approach is recommended as it's easier to identify which resources b
 If you get an error about the cluster being protected:
 
 1. **Check Configuration**: Ensure `protect_against_deletion: false` is set in your config file
-2. **Verify Cluster Name**: Make sure you're entering the correct cluster name when prompted, which is the `cluster_name` of the config file
+2. **Verify Cluster Name**: The name to type at the prompt is the `cluster_name` of the config file
 
 ### Resources Stuck in Deletion
 

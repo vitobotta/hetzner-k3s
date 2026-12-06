@@ -4,7 +4,7 @@
 
 This release changes no configuration format. It changes how the commands end, and a few things they do on a cluster that already exists.
 
-Exit status. `create` used to wait forever when a server could not be created or a node failed its setup; it now names the node and exits with status 1. `run` used to exit with 0 whatever the nodes answered; it now exits with 1 when the command failed anywhere. `delete` exits with 1 when a server could not be deleted, and when there is no terminal to type the cluster name on and `--force` was not passed. A pipeline that ignored these failures now sees them.
+Exit status. `create` used to wait forever if a server could not be created or a node failed its setup; it now names the node and exits with status 1. `run` used to exit with 0 whatever the nodes answered; a command that fails on any node now makes it exit with 1. `delete` exits with 1 if a server could not be deleted, and also if there is no terminal to type the cluster name on and `--force` was not passed. A pipeline that ignored these failures now sees them.
 
 Servers are deleted, and adopted by `create`, only when their labels say they belong to the cluster. `create` has set the `cluster` label on every server since version 1.0, so this changes nothing for a cluster created by the tool. A server created by hand and given the name of a node is no longer treated as that node: `create` stops and says so.
 
@@ -12,7 +12,7 @@ The firewall. With a private network, `use_local_firewall: true` used to switch 
 
 Things the next `create` changes on an existing cluster:
 
-- A cluster whose `datastore.etcd` block does not set `snapshot_schedule_cron` got the value `0.hourly`, which is not a schedule, so no snapshot was ever taken. It now gets `0 * * * *`. The k3s arguments of the masters change with it, so k3s restarts on the masters, as it does after any change to its arguments, and the API server is briefly unavailable while it does. Set `snapshot_schedule_cron` yourself to choose another schedule.
+- A cluster whose `datastore.etcd` block does not set `snapshot_schedule_cron` got the value `0.hourly`, which is not a schedule, so no snapshot was ever taken. It now gets `0 * * * *`. The k3s arguments of the masters change with it, so the next `create` restarts k3s on every master, as it does after any change to its arguments: the first master alone, then the others together. On a cluster with three masters the API does not answer for a moment while etcd gets its quorum back; workloads keep running. Set `snapshot_schedule_cron` yourself to choose another schedule.
 - An S3 endpoint written as a URL with a port (`https://minio.example.com:9000`) lost the port. It is kept now, which changes the arguments and restarts k3s on the masters in the same way.
 - The upgrade plans tolerate every taint, so `upgrade` also reaches pools with a `NoExecute` taint and masters with a taint of their own.
 - `reconcile_node_pools` never removes a master, even one the configuration no longer renders. Lowering `masters_pool.instance_count` reports the extra masters and leaves them alone: taking a master out of etcd is not something a drain and a delete do safely.
