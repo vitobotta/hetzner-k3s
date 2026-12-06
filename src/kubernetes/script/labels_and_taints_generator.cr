@@ -33,6 +33,18 @@ class Kubernetes::Script::LabelsAndTaintsGenerator
     Crinja::SafeString.new(result)
   end
 
+  # The taints of a pool as key, value and effect, the way its nodes register with them.
+  def self.taint_triples(taint_collection) : Array(Tuple(String, String, String))
+    taint_collection.compact_map do |taint|
+      key = taint.key
+      value = taint.value
+      next if key.nil? || value.nil?
+
+      parts = value.split(":")
+      {key, parts[0], parts.size > 1 ? parts[1] : DEFAULT_TAINT_EFFECT}
+    end
+  end
+
   def self.labels_and_taints(settings, pool)
     pool = pool.not_nil!
     labels = build_labels(pool.labels, automatic_labels(pool))

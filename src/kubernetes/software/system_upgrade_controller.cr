@@ -2,6 +2,7 @@ require "../resources/deployment"
 require "../resources/pod/spec/toleration"
 require "../../configuration/loader"
 require "../../configuration/main"
+require "../script/labels_and_taints_generator"
 require "../../util"
 require "../util"
 
@@ -52,9 +53,22 @@ class Kubernetes::Software::SystemUpgradeController
     patched_resources.map(&.to_yaml).join("---\n")
   end
 
+  # The controller only runs on a master (its manifest requires one), and it is what creates
+  # the upgrade job of every node. So it has to tolerate whatever the masters are tainted with:
+  # with a taint from `masters_pool.taints` that it did not tolerate, it was never scheduled and
+  # `upgrade` upgraded no node at all, without an error.
+  #
+  # The taints are named one by one, not tolerated wholesale as the upgrade jobs do: a pod that
+  # tolerates everything also stays bound to a master that has gone away.
   private def deployment_with_added_toleration(resource : YAML::Any) : Kubernetes::Resources::Deployment
     deployment = Kubernetes::Resources::Deployment.from_yaml(resource.to_yaml)
-    deployment.spec.template.spec.add_critical_addons_only_toleration
+    pod = deployment.spec.template.spec
+    pod.add_critical_addons_only_toleration
+
+    Kubernetes::Script::LabelsAndTaintsGenerator.taint_triples(settings.masters_pool.taints).each do |key, value, effect|
+      pod.add_toleration(key: key, value: value, effect: effect)
+    end
+
     deployment
   end
 
