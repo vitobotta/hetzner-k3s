@@ -4,6 +4,8 @@ require "../../configuration/models/networking_config/cni_config/cilium_mtu"
 require "../../util"
 require "../../util/shell"
 require "crinja"
+require "json"
+require "yaml"
 
 class CiliumInstallationError < Exception; end
 
@@ -28,6 +30,8 @@ class Kubernetes::Software::Cilium
   DEFAULT_ROUTING_MODE            = Configuration::Models::NetworkingConfig::CNIConfig::Cilium::DEFAULT_ROUTING_MODE
   DEFAULT_TUNNEL_PROTOCOL         = "vxlan"
   INSTALL_ERROR                   = "Failed to install Cilium"
+  CILIUM_CONFIG_RAW_PATH          = "/api/v1/namespaces/#{DEFAULT_NAMESPACE}/configmaps/cilium-config"
+  SOCKET_LB_HOSTNS_ONLY_KEY       = "bpf-lb-sock-hostns-only"
 
   CILIUM_VALUES_TEMPLATE = {{ read_file("#{__DIR__}/../../../templates/cilium_values.yaml") }}
 
@@ -165,7 +169,9 @@ class Kubernetes::Software::Cilium
     log_line "Installing Cilium..."
 
     setup_helm_repo
+    socket_lb_before = live_socket_lb_host_namespace_only
     install_cilium
+    restart_agents_if_socket_lb_changed(socket_lb_before)
     wait_for_cilium_ready
 
     log_line "...Cilium installed"
@@ -182,6 +188,7 @@ class Kubernetes::Software::Cilium
     helm_values_path = settings.networking.cni.cilium.helm_values_path
 
     if helm_values_path && File.exists?(helm_values_path)
+      warn_if_custom_values_break_gvisor(helm_values_path)
       run_shell_command(build_helm_command(helm_values_path), configuration.kubeconfig_path, settings.hetzner_token, error_message: INSTALL_ERROR)
     else
       values_content = generate_helm_values
@@ -197,6 +204,68 @@ class Kubernetes::Software::Cilium
         File.delete(values_file) if File.exists?(values_file)
       end
     end
+  end
+
+  # The custom values file replaces the generated values, so the setting gVisor pods need is up to
+  # the user there. Not fatal: the cluster works, only the sandboxed pods cannot reach services.
+  private def warn_if_custom_values_break_gvisor(helm_values_path : String) : Nil
+    return unless settings.addons.gvisor.enabled?
+    return if self.class.socket_lb_host_namespace_only_in_values?(File.read(helm_values_path))
+
+    log_line "Warning: addons.gvisor is enabled but #{helm_values_path} does not set socketLB.hostNamespaceOnly: true, so pods running under gVisor cannot reach ClusterIP services (DNS included). Add it to the Helm values file."
+  end
+
+  def self.socket_lb_host_namespace_only_in_values?(content : String) : Bool
+    socket_lb = YAML.parse(content).as_h?.try(&.[YAML::Any.new("socketLB")]?)
+    socket_lb.try(&.as_h?).try(&.[YAML::Any.new("hostNamespaceOnly")]?).try(&.raw) == true
+  rescue YAML::ParseException
+    false
+  end
+
+  # The value Cilium is running with, read from its ConfigMap, or nil when Cilium is not installed
+  # yet or the ConfigMap cannot be read. The chart writes the key only when socketLB.hostNamespaceOnly
+  # is set, so a missing key is Cilium's default, false.
+  private def live_socket_lb_host_namespace_only : Bool?
+    result = run_shell_command(
+      "kubectl get --raw #{CILIUM_CONFIG_RAW_PATH} --request-timeout=15s",
+      configuration.kubeconfig_path,
+      settings.hetzner_token,
+      abort_on_error: false,
+      print_output: false
+    )
+    return unless result.success?
+
+    self.class.socket_lb_host_namespace_only_in_config_map?(result.output)
+  end
+
+  def self.socket_lb_host_namespace_only_in_config_map?(json : String) : Bool?
+    config_map = JSON.parse(json).as_h?
+    return unless config_map
+
+    data = config_map["data"]?.try(&.as_h?)
+    return false unless data
+
+    data[SOCKET_LB_HOSTNS_ONLY_KEY]?.try(&.as_s?) == "true"
+  rescue JSON::ParseException
+    nil
+  end
+
+  # The agents read the setting only when they start, and the Helm upgrade changes the ConfigMap
+  # without restarting them. Restart them only when the value Cilium runs with actually changed, so
+  # a run on a cluster that is already in sync restarts nothing.
+  private def restart_agents_if_socket_lb_changed(before : Bool?) : Nil
+    return if before.nil?
+
+    after = live_socket_lb_host_namespace_only
+    return if after.nil? || after == before
+
+    log_line "Cilium socketLB.hostNamespaceOnly changed from #{before} to #{after}, restarting the Cilium agents so they apply it"
+    run_shell_command(
+      "kubectl -n #{DEFAULT_NAMESPACE} rollout restart ds cilium",
+      configuration.kubeconfig_path,
+      settings.hetzner_token,
+      error_message: "Failed to restart the Cilium agents"
+    )
   end
 
   private def wait_for_cilium_ready
@@ -294,6 +363,9 @@ class Kubernetes::Software::Cilium
       operator_memory_request: cilium_config.operator_memory_request || DEFAULT_OPERATOR_MEMORY_REQUEST,
       agent_memory_request:    cilium_config.agent_memory_request || DEFAULT_AGENT_MEMORY_REQUEST,
       egress_gateway_enabled:  settings.networking.cni.cilium_egress_gateway,
+      # gVisor pods have their own network stack, which the socket hooks of the kube-proxy
+      # replacement never see, so with gVisor on Cilium load balances them at the pod interface.
+      socket_lb_host_namespace_only: enabled_unless_disabled(cilium_config.socket_lb_host_namespace_only, settings.addons.gvisor.enabled?),
     }
 
     Crinja.render(CILIUM_VALUES_TEMPLATE, template_vars)

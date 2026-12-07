@@ -26,6 +26,9 @@ class Configuration::Models::NetworkingConfig::CNIConfig::Cilium
   getter operator_replicas : Int32? = nil
   getter operator_memory_request : String? = nil
   getter agent_memory_request : String? = nil
+  # Cilium's socketLB.hostNamespaceOnly. Unset follows addons.gvisor.enabled, because socket-level
+  # load balancing does not reach pods whose network stack is gVisor's.
+  getter socket_lb_host_namespace_only : Bool? = nil
 
   def initialize
   end

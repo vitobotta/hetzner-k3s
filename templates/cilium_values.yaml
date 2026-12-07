@@ -17,7 +17,13 @@ ipam:
   mode: "kubernetes"
 
 # Kubernetes proxy replacement
-kubeProxyReplacement: true
+kubeProxyReplacement: true{% if socket_lb_host_namespace_only %}
+
+# Socket-level load balancing in the host namespace only. Pods whose network stack is not the
+# host kernel's (gVisor) never reach the socket hooks, so their services are translated at the
+# pod's interface instead.
+socketLB:
+  hostNamespaceOnly: true{% endif %}
 
 # Hubble observability
 hubble:

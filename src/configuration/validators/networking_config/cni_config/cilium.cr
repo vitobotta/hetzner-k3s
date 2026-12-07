@@ -27,6 +27,10 @@ class Configuration::Validators::NetworkingConfig::CNIConfig::Cilium
       errors << "Cilium chart_version is required"
     end
 
+    if cilium.helm_values_path && !cilium.socket_lb_host_namespace_only.nil?
+      errors << "Cilium socket_lb_host_namespace_only is ignored when helm_values_path is set; configure socketLB.hostNamespaceOnly in the Helm values file instead"
+    end
+
     validate_mtu
     validate_connectivity_check
   end
