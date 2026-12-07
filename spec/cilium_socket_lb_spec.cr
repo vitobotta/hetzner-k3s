@@ -8,26 +8,18 @@ class Kubernetes::Software::Cilium
   def rendered_helm_values_for_socket_lb_spec
     generate_helm_values
   end
+
+  def custom_values_warning_for_spec(helm_values_path : String)
+    warn_if_custom_values_break_gvisor(helm_values_path)
+  end
 end
 
-# Answers the ConfigMap reads with a queue of results and records every command, so the install
-# flow runs end to end without a cluster.
-private class RecordingCilium < Kubernetes::Software::Cilium
-  getter commands = [] of String
-  property config_map_reads = [] of Util::Shell::CommandResult
+# Records the lines the installer logs instead of printing them.
+private class LoggingCilium < Kubernetes::Software::Cilium
+  getter lines = [] of String
 
-  def run_shell_command(command : String, kubeconfig_path : String, hetzner_token : String, error_message : String = "", abort_on_error : Bool = true, log_prefix : String = "", print_output : Bool = true) : Util::Shell::CommandResult
-    @commands << command
-
-    if command.includes?("get --raw #{CILIUM_CONFIG_RAW_PATH}")
-      config_map_reads.shift? || Util::Shell::CommandResult.new("", 1)
-    else
-      Util::Shell::CommandResult.new("ok", 0)
-    end
-  end
-
-  def restarts
-    commands.count(&.includes?("rollout restart ds cilium"))
+  def log_line(line, log_prefix = "")
+    @lines << line.to_s
   end
 end
 
@@ -42,6 +34,10 @@ private module CiliumSocketLBSpec
     # pod's interface instead.
     socketLB:
       hostNamespaceOnly: true
+    # The agents read the setting only at start. The annotation changes the agent pod template in the
+    # same upgrade, so the DaemonSet rolls whenever the setting is turned on or off.
+    podAnnotations:
+      hetzner-k3s/socket-lb-host-namespace-only: "true"
     YAML
 
   def config(gvisor : Bool = false, setting : Bool? = nil, helm_values_path : String? = nil) : String
@@ -80,19 +76,12 @@ private module CiliumSocketLBSpec
     YAML.parse(rendered)["socketLB"]?.try(&.["hostNamespaceOnly"].as_bool)
   end
 
-  def config_map(value : String?) : Util::Shell::CommandResult
-    data = value ? {Kubernetes::Software::Cilium::SOCKET_LB_HOSTNS_ONLY_KEY => value} : {"kube-proxy-replacement" => "true"}
-    Util::Shell::CommandResult.new({"kind" => "ConfigMap", "data" => data}.to_json, 0)
+  def roll_annotation(rendered : String) : String?
+    YAML.parse(rendered)["podAnnotations"]?.try(&.[Kubernetes::Software::Cilium::SOCKET_LB_ROLL_ANNOTATION]?).try(&.as_s)
   end
 
-  def install(reads : Array(Util::Shell::CommandResult)) : RecordingCilium
-    with_loader(config(gvisor: true)) do |loader|
-      cilium = RecordingCilium.new(loader, loader.settings)
-      cilium.config_map_reads = reads
-      cilium.install
-      return cilium
-    end
-    raise "unreachable"
+  def warning(content : String) : String?
+    Kubernetes::Software::Cilium.custom_values_gvisor_warning(content, "cilium-values.yaml")
   end
 
   def validator_errors(setting : Bool?, with_values_file : Bool) : Array(String)
@@ -139,46 +128,51 @@ describe "Cilium socketLB.hostNamespaceOnly" do
     CiliumSocketLBSpec.validator_errors(setting: true, with_values_file: false).should be_empty
   end
 
-  it "reads the setting from a custom Helm values file" do
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("socketLB:\n  hostNamespaceOnly: true\n").should be_true
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("socketLB:\n  hostNamespaceOnly: false\n").should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("socketLB:\n  enabled: true\n").should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("kubeProxyReplacement: true\n").should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("").should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("socketLB: true\n").should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("- socketLB\n").should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_values?("socketLB: [").should be_false
+  it "renders the agent roll annotation together with the setting, and only then" do
+    CiliumSocketLBSpec.roll_annotation(CiliumSocketLBSpec.rendered(gvisor: true)).should eq("true")
+    CiliumSocketLBSpec.roll_annotation(CiliumSocketLBSpec.rendered(setting: true)).should eq("true")
+    CiliumSocketLBSpec.roll_annotation(CiliumSocketLBSpec.rendered(gvisor: true, setting: false)).should be_nil
+    CiliumSocketLBSpec.roll_annotation(CiliumSocketLBSpec.rendered).should be_nil
   end
 
-  it "reads the live value from the cilium-config ConfigMap, a missing key being false" do
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_config_map?(CiliumSocketLBSpec.config_map("true").output).should be_true
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_config_map?(CiliumSocketLBSpec.config_map("false").output).should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_config_map?(CiliumSocketLBSpec.config_map(nil).output).should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_config_map?(%({"kind": "ConfigMap"})).should be_false
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_config_map?("not json").should be_nil
-    Kubernetes::Software::Cilium.socket_lb_host_namespace_only_in_config_map?("[]").should be_nil
+  it "warns about a custom values file that does not set the option" do
+    ["kubeProxyReplacement: true\n", "socketLB:\n  hostNamespaceOnly: false\n", "socketLB:\n  enabled: true\n",
+     "socketLB: true\n", "- socketLB\n", "", "socketLB: ["].each do |content|
+      warning = CiliumSocketLBSpec.warning(content).should_not be_nil
+      warning.should contain("does not set socketLB.hostNamespaceOnly: true")
+      warning.should contain("podAnnotations.hetzner-k3s/socket-lb-host-namespace-only")
+    end
   end
 
-  it "restarts the agents once when the running value changes" do
-    cilium = CiliumSocketLBSpec.install([CiliumSocketLBSpec.config_map(nil), CiliumSocketLBSpec.config_map("true")])
+  it "warns about a custom values file that sets the option without the roll annotation" do
+    warning = CiliumSocketLBSpec.warning("socketLB:\n  hostNamespaceOnly: true\n").should_not be_nil
+    warning.should contain("nothing in it makes the Helm upgrade restart them")
+    warning.should contain("kubectl -n kube-system rollout restart ds cilium")
 
-    cilium.restarts.should eq(1)
-    restart = cilium.commands.index!(&.includes?("rollout restart ds cilium"))
-    helm = cilium.commands.index!(&.includes?("helm upgrade --install"))
-    wait = cilium.commands.rindex!(&.includes?("rollout status ds cilium"))
-    (helm < restart).should be_true
-    (restart < wait).should be_true
+    CiliumSocketLBSpec.warning("socketLB:\n  hostNamespaceOnly: true\npodAnnotations:\n  other: x\n").should_not be_nil
   end
 
-  it "restarts nothing when the running value is already in sync" do
-    CiliumSocketLBSpec.install([CiliumSocketLBSpec.config_map("true"), CiliumSocketLBSpec.config_map("true")]).restarts.should eq(0)
+  it "checks a custom values file only while gVisor is enabled" do
+    File.tempfile("cilium-socket-lb-values", ".yaml") do |values|
+      values.print("kubeProxyReplacement: true\n")
+      values.flush
+
+      [true, false].each do |gvisor|
+        CiliumSocketLBSpec.with_loader(CiliumSocketLBSpec.config(gvisor: gvisor, helm_values_path: values.path)) do |loader|
+          cilium = LoggingCilium.new(loader, loader.settings)
+          cilium.custom_values_warning_for_spec(values.path)
+          cilium.lines.size.should eq(gvisor ? 1 : 0)
+        end
+      end
+    end
   end
 
-  it "restarts nothing on a new cluster, where Cilium is not installed yet" do
-    CiliumSocketLBSpec.install([Util::Shell::CommandResult.new("Error from server (NotFound)", 1), CiliumSocketLBSpec.config_map("true")]).restarts.should eq(0)
-  end
-
-  it "restarts nothing when the ConfigMap cannot be read after the upgrade" do
-    CiliumSocketLBSpec.install([CiliumSocketLBSpec.config_map(nil), Util::Shell::CommandResult.new("timeout", 1)]).restarts.should eq(0)
+  it "says nothing about a custom values file with the option and the roll annotation" do
+    CiliumSocketLBSpec.warning(<<-YAML).should be_nil
+      socketLB:
+        hostNamespaceOnly: true
+      podAnnotations:
+        hetzner-k3s/socket-lb-host-namespace-only: "true"
+      YAML
   end
 end

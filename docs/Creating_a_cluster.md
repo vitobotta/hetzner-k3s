@@ -608,9 +608,18 @@ Things to know about the check:
 
 hetzner-k3s runs Cilium as the kube-proxy replacement, and Cilium translates a service address to a pod address at the moment the client's socket connects, through hooks in the host kernel. A pod running under gVisor has its own network stack, so its connections never pass through those hooks, and it cannot reach any ClusterIP service, CoreDNS included. Cilium's `socketLB.hostNamespaceOnly` setting keeps the socket hooks for the host and translates the services of every pod at the pod's interface instead, which works for gVisor pods too.
 
-**`socket_lb_host_namespace_only`** sets it. Unset, it follows `addons.gvisor.enabled`, so enabling gVisor on a Cilium cluster is enough. Set it to `false` to keep socket-level load balancing for all pods (gVisor pods then cannot reach services), or to `true` for another sandbox with its own network stack, such as Kata Containers. With `helm_values_path`, set `socketLB.hostNamespaceOnly: true` in that file instead; setting `socket_lb_host_namespace_only` as well is an error. With gVisor enabled and the setting missing from the file, `create` prints a warning.
+**`socket_lb_host_namespace_only`** sets it. Unset, it follows `addons.gvisor.enabled`, so enabling gVisor on a Cilium cluster is enough. Set it to `false` to keep socket-level load balancing for all pods (gVisor pods then cannot reach services), or to `true` for another sandbox with its own network stack, such as Kata Containers. The Cilium agents read the setting only at start, and a Helm upgrade that changes only Cilium's ConfigMap does not restart them. The generated values therefore carry an agent pod annotation, `hetzner-k3s/socket-lb-host-namespace-only: "true"`, next to the setting. Turning the setting on or off changes the agent pod template in the same upgrade, so the `cilium` DaemonSet rolls one node at a time and `create` waits for it. A run that is interrupted or fails after the upgrade leaves the DaemonSet controller to finish the rollout, and a run that changes nothing restarts nothing.
 
-The Cilium agents read the setting only at start. `create` compares the value in the `cilium-config` ConfigMap before and after the Helm upgrade. If the value changed, it restarts the `cilium` DaemonSet and waits for the rollout. A run that changes nothing restarts nothing.
+With `helm_values_path`, put both lines in that file instead; setting `socket_lb_host_namespace_only` as well is an error:
+
+```yaml
+socketLB:
+  hostNamespaceOnly: true
+podAnnotations:
+  hetzner-k3s/socket-lb-host-namespace-only: "true"
+```
+
+With gVisor enabled, `create` prints a warning if the file leaves out the setting or the annotation. Without the annotation the agents keep the previous value until you run `kubectl -n kube-system rollout restart ds cilium`.
 
 ---
 
