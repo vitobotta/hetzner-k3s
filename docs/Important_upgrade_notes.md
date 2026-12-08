@@ -4,7 +4,7 @@
 
 With Cilium, pods running under gVisor could not reach ClusterIP services, CoreDNS included, because Cilium translates service addresses in kernel socket hooks that gVisor's network stack never calls. With `addons.gvisor.enabled` set to true, hetzner-k3s now sets Cilium's `socketLB.hostNamespaceOnly`, which translates services at each pod's interface instead.
 
-The next `create` on a cluster with both Cilium and gVisor changes the Cilium configuration and adds an annotation to the agent pods, so Helm rolls the `cilium` DaemonSet once, one node at a time. Established connections keep flowing while an agent restarts. Clusters without gVisor, and clusters on Flannel, render the same Cilium values as before and restart nothing.
+The next `create` on a cluster with both Cilium and gVisor changes the Cilium configuration and adds an annotation to the agent pods, so the `cilium` DaemonSet does one rolling restart, two agents at a time (the Cilium chart's default `maxUnavailable: 2`). Established connections keep flowing while an agent restarts. Clusters without gVisor, and clusters on Flannel, render the same Cilium values as before and restart nothing.
 
 A cluster that uses `networking.cni.cilium.helm_values_path` gets a warning instead, because hetzner-k3s does not edit that file. Add `socketLB.hostNamespaceOnly: true` and the pod annotation `hetzner-k3s/socket-lb-host-namespace-only: "true"` under `podAnnotations` (see [Cilium and gVisor](Creating_a_cluster.md#cilium-and-gvisor)), and the next `create` rolls the agents in the same way. To keep the previous behaviour with gVisor enabled, set `networking.cni.cilium.socket_lb_host_namespace_only: false`.
 
