@@ -4,6 +4,7 @@ require "../../configuration/models/networking_config/cni_config/cilium_mtu"
 require "../../util"
 require "../../util/shell"
 require "crinja"
+require "yaml"
 
 class CiliumInstallationError < Exception; end
 
@@ -28,6 +29,10 @@ class Kubernetes::Software::Cilium
   DEFAULT_ROUTING_MODE            = Configuration::Models::NetworkingConfig::CNIConfig::Cilium::DEFAULT_ROUTING_MODE
   DEFAULT_TUNNEL_PROTOCOL         = "vxlan"
   INSTALL_ERROR                   = "Failed to install Cilium"
+  # The agents read socketLB.hostNamespaceOnly only at start, and a Helm upgrade that changes only the
+  # ConfigMap leaves them running. This agent pod annotation, rendered together with the setting,
+  # changes the pod template in the same upgrade, so the DaemonSet rolls whenever the setting flips.
+  SOCKET_LB_ROLL_ANNOTATION = "hetzner-k3s/socket-lb-host-namespace-only"
 
   CILIUM_VALUES_TEMPLATE = {{ read_file("#{__DIR__}/../../../templates/cilium_values.yaml") }}
 
@@ -182,6 +187,7 @@ class Kubernetes::Software::Cilium
     helm_values_path = settings.networking.cni.cilium.helm_values_path
 
     if helm_values_path && File.exists?(helm_values_path)
+      warn_if_custom_values_break_gvisor(helm_values_path)
       run_shell_command(build_helm_command(helm_values_path), configuration.kubeconfig_path, settings.hetzner_token, error_message: INSTALL_ERROR)
     else
       values_content = generate_helm_values
@@ -197,6 +203,34 @@ class Kubernetes::Software::Cilium
         File.delete(values_file) if File.exists?(values_file)
       end
     end
+  end
+
+  # The custom values file replaces the generated values, so the setting gVisor pods need is up to
+  # the user there. Not fatal: the cluster works, only the sandboxed pods cannot reach services.
+  private def warn_if_custom_values_break_gvisor(helm_values_path : String) : Nil
+    return unless settings.addons.gvisor.enabled?
+
+    if warning = self.class.custom_values_gvisor_warning(File.read(helm_values_path), helm_values_path)
+      log_line "Warning: #{warning}"
+    end
+  end
+
+  def self.custom_values_gvisor_warning(content : String, helm_values_path : String) : String?
+    values = begin
+      YAML.parse(content).as_h?
+    rescue YAML::ParseException
+      nil
+    end
+
+    socket_lb = values.try(&.[YAML::Any.new("socketLB")]?).try(&.as_h?)
+    unless socket_lb.try(&.[YAML::Any.new("hostNamespaceOnly")]?).try(&.raw) == true
+      return "addons.gvisor is enabled but #{helm_values_path} does not set socketLB.hostNamespaceOnly: true, so pods running under gVisor cannot reach ClusterIP services (DNS included). Add it to the Helm values file, with podAnnotations.#{SOCKET_LB_ROLL_ANNOTATION}: \"true\" next to it so the upgrade restarts the Cilium agents."
+    end
+
+    annotations = values.try(&.[YAML::Any.new("podAnnotations")]?).try(&.as_h?)
+    return if annotations.try(&.[YAML::Any.new(SOCKET_LB_ROLL_ANNOTATION)]?)
+
+    "#{helm_values_path} sets socketLB.hostNamespaceOnly, which the Cilium agents read only at start, and nothing in it makes the Helm upgrade restart them. Add podAnnotations.#{SOCKET_LB_ROLL_ANNOTATION}: \"true\" to the file, or run kubectl -n #{DEFAULT_NAMESPACE} rollout restart ds cilium once after this run."
   end
 
   private def wait_for_cilium_ready
@@ -294,6 +328,9 @@ class Kubernetes::Software::Cilium
       operator_memory_request: cilium_config.operator_memory_request || DEFAULT_OPERATOR_MEMORY_REQUEST,
       agent_memory_request:    cilium_config.agent_memory_request || DEFAULT_AGENT_MEMORY_REQUEST,
       egress_gateway_enabled:  settings.networking.cni.cilium_egress_gateway,
+      # gVisor pods have their own network stack, which the socket hooks of the kube-proxy
+      # replacement never see, so with gVisor on Cilium load balances them at the pod interface.
+      socket_lb_host_namespace_only: enabled_unless_disabled(cilium_config.socket_lb_host_namespace_only, settings.addons.gvisor.enabled?),
     }
 
     Crinja.render(CILIUM_VALUES_TEMPLATE, template_vars)

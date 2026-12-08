@@ -97,6 +97,7 @@ networking:
       #   enabled: true # set to false to skip the cross-node pod network check that runs after all nodes have joined
       #   image: "nicolaka/netshoot:v0.16" # image for the two test pods; point it at your registry for air-gapped clusters or mirrors
       #   timeout_seconds: 300 # how long to wait for Cilium, the nodes and the test pods to become ready
+      # socket_lb_host_namespace_only: true # optional: Cilium's socketLB.hostNamespaceOnly; unset follows addons.gvisor.enabled. See "Cilium and gVisor" below
 
   # cluster_cidr: 10.244.0.0/16 # optional: a custom IPv4/IPv6 network CIDR to use for pod IPs
   # service_cidr: 10.43.0.0/16 # optional: a custom IPv4/IPv6 network CIDR to use for service IPs. Warning, if you change this, you should also change cluster_dns!
@@ -423,6 +424,7 @@ Points to keep in mind:
 - **`version` pins the build.** The gVisor apt repository has a single rolling component, so an unpinned install would upgrade `runsc` on every node at every `create`. Bump `version` when you want a newer build.
 - **It costs disk and memory on every node.** The package is about 87 MB compressed and roughly 250 MB installed, and every sandboxed pod keeps a second kernel in memory.
 - **The template is the version 2 containerd format.** k3s prefers `config-v3.toml.tmpl` if a node has one, and otherwise falls back to `config.toml.tmpl`, which containerd 2.x still reads, so this works across the k3s versions the tool supports. The runtime section is the same in both formats.
+- **With Cilium, services need `socketLB.hostNamespaceOnly`.** hetzner-k3s sets it whenever gVisor is enabled; without it, sandboxed pods cannot reach ClusterIP services or DNS. See [Cilium and gVisor](#cilium-and-gvisor).
 - **Enabling it on an existing cluster restarts k3s.** The containerd template is read only when k3s starts. `create` compares the template and restarts `k3s-agent` on each cloud worker whose file changed, and restarts `k3s` on a master only when `schedule_workloads_on_masters` is true, since a tainted master never runs these pods. Nodes without a change are left alone. Autoscaled nodes pick the runtime up when they launch; existing ones only with `synchronise_autoscaled_nodes`.
 - **External node pools are not re-provisioned.** hetzner-k3s skips the setup script once an external node is initialized, and prints a warning saying runsc is missing there. Install it by hand or re-initialize the node:
 
@@ -601,6 +603,23 @@ Things to know about the check:
 - It waits up to `connectivity_check.timeout_seconds` (default 300) for Cilium, the nodes and the test pods to become ready.
 - Set `connectivity_check.enabled: false` to skip it.
 - The test pods are named `cilium-netcheck-<timestamp>-src` and `cilium-netcheck-<timestamp>-dst` in `kube-system`, and `create` deletes them when the check finishes, whether it passes or fails. If a run is interrupted they stay behind and can be deleted by hand.
+
+### Cilium and gVisor
+
+hetzner-k3s runs Cilium as the kube-proxy replacement, and Cilium translates a service address to a pod address at the moment the client's socket connects, through hooks in the host kernel. A pod running under gVisor has its own network stack, so its connections never pass through those hooks, and it cannot reach any ClusterIP service, CoreDNS included. Cilium's `socketLB.hostNamespaceOnly` setting keeps the socket hooks for the host and translates the services of every pod at the pod's interface instead, which works for gVisor pods too.
+
+**`socket_lb_host_namespace_only`** sets it. Unset, it follows `addons.gvisor.enabled`, so enabling gVisor on a Cilium cluster is enough. Set it to `false` to keep socket-level load balancing for all pods (gVisor pods then cannot reach services), or to `true` for another sandbox with its own network stack, such as Kata Containers. The Cilium agents read the setting only at start, and a Helm upgrade that changes only Cilium's ConfigMap does not restart them. The generated values therefore carry an agent pod annotation, `hetzner-k3s/socket-lb-host-namespace-only: "true"`, next to the setting. Turning the setting on or off changes the agent pod template in the same upgrade, so the `cilium` DaemonSet does a rolling restart and `create` waits for it. The chart's default `maxUnavailable: 2` restarts two agents at a time, so on a three-node cluster two of the three restart together. A run that is interrupted or fails after the upgrade leaves the DaemonSet controller to finish the rollout, and a run that changes nothing restarts nothing.
+
+With `helm_values_path`, put both lines in that file instead; setting `socket_lb_host_namespace_only` as well is an error:
+
+```yaml
+socketLB:
+  hostNamespaceOnly: true
+podAnnotations:
+  hetzner-k3s/socket-lb-host-namespace-only: "true"
+```
+
+With gVisor enabled, `create` prints a warning if the file leaves out the setting or the annotation. Without the annotation the agents keep the previous value until you run `kubectl -n kube-system rollout restart ds cilium`.
 
 ---
 

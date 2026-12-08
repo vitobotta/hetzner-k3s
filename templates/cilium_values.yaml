@@ -17,7 +17,17 @@ ipam:
   mode: "kubernetes"
 
 # Kubernetes proxy replacement
-kubeProxyReplacement: true
+kubeProxyReplacement: true{% if socket_lb_host_namespace_only %}
+
+# Socket-level load balancing in the host namespace only. Pods whose network stack is not the
+# host kernel's (gVisor) never reach the socket hooks, so their services are translated at the
+# pod's interface instead.
+socketLB:
+  hostNamespaceOnly: true
+# The agents read the setting only at start. The annotation changes the agent pod template in the
+# same upgrade, so the DaemonSet rolls whenever the setting is turned on or off.
+podAnnotations:
+  hetzner-k3s/socket-lb-host-namespace-only: "true"{% endif %}
 
 # Hubble observability
 hubble:
