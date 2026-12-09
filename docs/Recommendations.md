@@ -199,7 +199,11 @@ k3s_upgrade_concurrency: 2  # Can upgrade more nodes simultaneously
 The local firewall needs a Hetzner token for a single read-only call: it lists the cluster's own server addresses so the node set can be kept current. Nothing else on a node uses that token, so you can supply a dedicated one that cannot create, resize or delete anything:
 
 1. In the Hetzner Console open the project, go to Security, API tokens, and generate a token restricted to read access.
-2. Set it as `networking.public_network.hetzner_ips_token` in the cluster config.
+2. Set it as `networking.public_network.hetzner_ips_token` in the cluster config, or set `HETZNER_IPS_TOKEN` in the environment or in the `.env` file next to the config, so the token stays out of a committed file. A token from the variable is named in the `create` output (`The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable`), never its value.
+
+The token has to belong to the cluster's own project. A token for another project does not fail: the lookup succeeds, and the firewall replaces its node set with that project's addresses, which drops the traffic between the cluster's own nodes. That is not the "keeps using the last known addresses" case described below, so check the project before exporting the variable, especially in a shell you also use for other clusters.
+
+Switching an existing cluster to a dedicated token takes effect on the next `create`, which overwrites the token file on every node and restarts the firewall there: the masters, the cloud workers and the external nodes, and also the autoscaled nodes that already exist, through the firewall step that `create` runs on all nodes whatever `synchronise_autoscaled_nodes` says. That step gives each node 30 seconds; a node it cannot reach keeps the old file, and `create` names it and asks for another run. Autoscaled nodes created later get the new token from the autoscaler's updated cloud-init. The read-write token has been on every node until then, and it stays in the user data of the servers created with it, so rotate it in the Hetzner Console afterwards.
 
 hetzner-k3s no longer embeds the token in `/usr/local/bin/firewall.sh`, which is world readable. It writes it to `/etc/hetzner-k3s/hetzner-ips-token` with mode `0600` instead, before the script, in both the cloud-init and the SSH deploy paths.
 

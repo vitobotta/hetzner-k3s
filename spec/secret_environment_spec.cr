@@ -182,6 +182,13 @@ describe Configuration::SecretEnvironment do
       end
     end
 
+    it "applies to the read-only token for the local firewall" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}, {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Models::NetworkingConfig::PublicNetwork.from_yaml(%(hetzner_ips_token: "")).hetzner_ips_token.should eq("ips-from-env")
+        Configuration::Models::NetworkingConfig::PublicNetwork.from_yaml("hetzner_ips_token: ips-from-config").hetzner_ips_token.should eq("ips-from-config")
+      end
+    end
+
     it "applies to the Tailscale auth key" do
       with_secret_env(dot_env: {"TAILSCALE_AUTH_KEY" => "tskey-from-dotenv"}) do
         Configuration::Models::NetworkingConfig::Tailscale.from_yaml("enabled: true").auth_key.should eq("tskey-from-dotenv")
@@ -241,6 +248,29 @@ describe Configuration::SecretEnvironment do
       end
     end
 
+    it "names the variable that wins over the read-only token in .env" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}, {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should eq(
+          ["HETZNER_IPS_TOKEN in /specs/.env is not used, the HETZNER_IPS_TOKEN environment variable is set"]
+        )
+      end
+    end
+
+    it "names the read-only token in the configuration file that wins over .env" do
+      with_secret_env(dot_env: {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        yaml = RoutingSpec.config.sub("public_network:\n", "public_network:\n    hetzner_ips_token: ips-from-config\n")
+        Configuration::Main.from_yaml(yaml).dot_env_notices.should eq(
+          ["HETZNER_IPS_TOKEN in /specs/.env is not used, networking.public_network.hetzner_ips_token in the configuration file has a value"]
+        )
+      end
+    end
+
+    it "says nothing while .env supplies the read-only token" do
+      with_secret_env(dot_env: {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should be_empty
+      end
+    end
+
     it "treats the robot credentials as shadowed only if the robot pools set them" do
       with_secret_env(dot_env: {"ROBOT_USER" => "from-dotenv", "ROBOT_PASSWORD" => "pw-from-dotenv"}) do
         Configuration::Main.from_yaml(robot_cluster_yaml).dot_env_notices.should be_empty
@@ -261,6 +291,49 @@ describe Configuration::SecretEnvironment do
           output.to_s.should contain("[Configuration] HCLOUD_TOKEN in #{File.join(dir, ".env")} is not used, the HCLOUD_TOKEN environment variable is set")
           output.to_s.should_not contain("token-for-other-project")
           output.to_s.should_not contain("token-from-dotenv")
+        end
+      end
+    end
+  end
+
+  describe "the notice for the read-only token from the environment" do
+    it "names the variable while it supplies the local firewall token" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config(false)).ips_token_source_notice.should eq(
+          "The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable"
+        )
+      end
+    end
+
+    it "stays quiet if the configuration file sets the token" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        yaml = RoutingSpec.config(false).sub("public_network:\n", "public_network:\n    hetzner_ips_token: ips-from-config\n")
+        Configuration::Main.from_yaml(yaml).ips_token_source_notice.should be_nil
+      end
+    end
+
+    it "stays quiet without the local firewall" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).ips_token_source_notice.should be_nil
+      end
+    end
+
+    it "stays quiet if the token comes from .env, which has its own line" do
+      with_secret_env(dot_env: {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config(false)).ips_token_source_notice.should be_nil
+      end
+    end
+
+    it "is printed by the loader without the value" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        File.tempfile("ips-notice", ".yaml") do |file|
+          file.print(RoutingSpec.config(false))
+          file.flush
+          output = IO::Memory.new
+          Configuration::Loader.new(file.path, nil, false, output)
+
+          output.to_s.should contain("[Configuration] The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable")
+          output.to_s.should_not contain("ips-from-env")
         end
       end
     end

@@ -71,7 +71,7 @@ networking:
     ipv4: true
     ipv6: true
     # hetzner_ips_query_server_url: https://.. # for large clusters, see https://github.com/vitobotta/hetzner-k3s/blob/main/docs/Recommendations.md
-    # hetzner_ips_token: "" # optional read-only token for the local firewall, see the recommendations page
+    # hetzner_ips_token: "" # optional read-only token for the local firewall, can also come from HETZNER_IPS_TOKEN, see the recommendations page
     # use_local_firewall: false # for large clusters, see https://github.com/vitobotta/hetzner-k3s/blob/main/docs/Recommendations.md
     # use_hetzner_firewall: true # Hetzner Cloud firewall, attached by label selector. Set false to create none.
   private_network:
@@ -270,6 +270,7 @@ The file can hold these keys. Any other key in it is ignored, so a `.env` shared
 | `HCLOUD_TOKEN` | `hetzner_token` |
 | `ROBOT_USER`, `ROBOT_PASSWORD` | `external.robot_user`, `external.robot_password` |
 | `TAILSCALE_AUTH_KEY` | `networking.tailscale.auth_key` |
+| `HETZNER_IPS_TOKEN` | `networking.public_network.hetzner_ips_token` |
 | `ETCD_S3_ENDPOINT`, `ETCD_S3_REGION`, `ETCD_S3_BUCKET`, `ETCD_S3_ACCESS_KEY`, `ETCD_S3_SECRET_KEY` | the matching `s3_*` keys under `datastore.etcd` |
 
 ```bash
@@ -802,7 +803,7 @@ External node pools require the following cluster-wide settings:
 - `networking.private_network.enabled: false` and `networking.public_network.use_local_firewall: true` — external nodes use the public network and the local firewall is deployed to each external node via SSH.
 - Or `networking.private_network.enabled: true` and `networking.private_network.external_routing: true` — external nodes use your own VPN/routing connectivity to reach the private network.
 - `networking.public_network.hetzner_ips_query_server_url` must be set when using the public-network/local-firewall mode (required by the local firewall to fetch Hetzner node IPs).
-- `networking.public_network.hetzner_ips_token`, when set, must not be empty.
+- `networking.public_network.hetzner_ips_token`, when set, must not be empty unless `HETZNER_IPS_TOKEN` supplies the token. Leave the key out to fall back to `hetzner_token`.
 
 #### Externally routed private networks
 

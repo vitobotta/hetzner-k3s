@@ -45,6 +45,25 @@ private def deploy(yaml : String) : String
   script
 end
 
+# Runs one example with every secret variable cleared and nothing left from a `.env` read by an
+# earlier example, then restores the caller's values. HCLOUD_TOKEN or HETZNER_IPS_TOKEN exported in
+# the shell that runs the specs would otherwise decide which token the examples see.
+private def with_clean_secrets(&)
+  previous = Configuration::SecretEnvironment::KEYS.to_h { |name| {name, ENV[name]?} }
+  Configuration::SecretEnvironment::KEYS.each { |name| ENV.delete(name) }
+  Configuration::SecretEnvironment.reset
+  yield
+ensure
+  Configuration::SecretEnvironment.reset
+  previous.try &.each { |name, value| value.nil? ? ENV.delete(name) : (ENV[name] = value) }
+end
+
+# Sets HETZNER_IPS_TOKEN for one example; `with_clean_secrets` around it puts the old value back.
+private def with_ips_token_env(value : String, &)
+  ENV["HETZNER_IPS_TOKEN"] = value
+  yield
+end
+
 private def decoded(script : String, path : String) : String
   line = script.lines.find { |l| l.includes?("> #{path}") }
   raise "no write for #{path}" unless line
@@ -105,6 +124,8 @@ private def inflate(bytes : Bytes) : String
 end
 
 describe "the local firewall token" do
+  around_each { |example| with_clean_secrets { example.run } }
+
   it "is no longer embedded in the rendered script" do
     rendered = decoded(deploy(firewall_yaml), "/usr/local/bin/firewall.sh")
 
@@ -135,6 +156,37 @@ describe "the local firewall token" do
     decoded(deploy(firewall_yaml(ips_token: "read-only-token")), "/etc/hetzner-k3s/hetzner-ips-token").should eq("read-only-token")
   end
 
+  it "reads the token from HETZNER_IPS_TOKEN when the file leaves it out" do
+    with_ips_token_env("read-only-from-env") do
+      decoded(deploy(firewall_yaml), "/etc/hetzner-k3s/hetzner-ips-token").should eq("read-only-from-env")
+    end
+  end
+
+  it "prefers the token in the configuration file over the variable" do
+    with_ips_token_env("read-only-from-env") do
+      decoded(deploy(firewall_yaml(ips_token: "read-only-token")), "/etc/hetzner-k3s/hetzner-ips-token").should eq("read-only-token")
+    end
+  end
+
+  it "reads the token from a .env file next to the configuration" do
+    directory = File.tempname("hk3s-ips-dotenv")
+    Dir.mkdir(directory)
+    begin
+      config_path = File.join(directory, "cluster.yaml")
+      File.write(config_path, firewall_yaml)
+      env_path = File.join(directory, ".env")
+      File.write(env_path, "HETZNER_IPS_TOKEN=read-only-from-dotenv\n")
+      File.chmod(env_path, 0o600)
+      loader = Configuration::Loader.new(config_path, nil, false, IO::Memory.new)
+      setup = InspectableFirewallSetup.new(loader.settings, Util::SSH.new("/nonexistent/key"))
+      setup.deploy_through(RoutingSpec.master)
+
+      decoded(setup.recording.scripts.first, "/etc/hetzner-k3s/hetzner-ips-token").should eq("read-only-from-dotenv")
+    ensure
+      FileUtils.rm_rf(directory)
+    end
+  end
+
   it "is also written by cloud-init, 0600, before the script" do
     user_data = cloud_init(firewall_yaml)
 
@@ -156,6 +208,8 @@ describe "the local firewall token" do
 end
 
 describe Configuration::Validators::NetworkingConfig::PublicNetwork do
+  around_each { |example| with_clean_secrets { example.run } }
+
   it "accepts an unset token" do
     errors = [] of String
     settings = Configuration::Main.from_yaml(firewall_yaml)
@@ -164,16 +218,29 @@ describe Configuration::Validators::NetworkingConfig::PublicNetwork do
     errors.any?(&.includes?("hetzner_ips_token")).should be_false
   end
 
-  it "rejects an empty token" do
+  it "rejects an empty token when nothing else supplies one" do
     errors = [] of String
     settings = Configuration::Main.from_yaml(firewall_yaml(ips_token: "  "))
     Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
 
     errors.join.should contain("networking.public_network.hetzner_ips_token is set but empty")
   end
+
+  it "accepts an empty token key when HETZNER_IPS_TOKEN supplies it" do
+    with_ips_token_env("read-only-from-env") do
+      errors = [] of String
+      settings = Configuration::Main.from_yaml(firewall_yaml(ips_token: ""))
+      Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
+
+      errors.any?(&.includes?("hetzner_ips_token")).should be_false
+      settings.networking.public_network.hetzner_ips_token.should eq("read-only-from-env")
+    end
+  end
 end
 
 describe "at runtime" do
+  around_each { |example| with_clean_secrets { example.run } }
+
   it "sends the token from the file and returns the fetched addresses" do
     directory = File.tempname("firewall-token")
     Dir.mkdir(directory)

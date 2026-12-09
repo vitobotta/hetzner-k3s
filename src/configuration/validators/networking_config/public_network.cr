@@ -15,12 +15,15 @@ class Configuration::Validators::NetworkingConfig::PublicNetwork
     validate_ips_token
   end
 
+  # A blank key falls through to HETZNER_IPS_TOKEN and `.env`, so it is only an error when no source
+  # supplies a value: the nodes would otherwise get the read-write token without a word.
   private def validate_ips_token
-    token = public_network.hetzner_ips_token
-    return if token.nil?
-    return unless token.strip.empty?
+    raw = public_network.hetzner_ips_token_from_config
+    return if raw.nil?
+    return unless raw.strip.empty?
+    return if public_network.hetzner_ips_token
 
-    errors << "networking.public_network.hetzner_ips_token is set but empty. Remove the key to fall back to hetzner_token."
+    errors << "networking.public_network.hetzner_ips_token is set but empty and HETZNER_IPS_TOKEN has no value. Remove the key to fall back to hetzner_token."
   end
 
   private def validate_hetzner_ips_query_server_url
