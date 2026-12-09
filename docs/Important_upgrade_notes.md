@@ -1,5 +1,15 @@
 # Important Upgrade Notes
 
+## The Local Firewall Token Can Come from HETZNER_IPS_TOKEN - Wednesday, December 9, 2026
+
+`networking.public_network.hetzner_ips_token`, the read-only token the local firewall uses to list the cluster's server addresses, now resolves like the other secrets: the value in the configuration file, then the `HETZNER_IPS_TOKEN` environment variable, then the `.env` file next to the configuration file. With none of them set, `hetzner_token` is still the fallback, so a configuration that sets the key, or leaves it out with no `HETZNER_IPS_TOKEN` exported and no such key in `.env`, writes the same token to the nodes as before.
+
+An explicit empty key (`hetzner_ips_token: ""`) used to fail validation. It now falls through to the variable and to `.env`, and still fails if neither has a value.
+
+With the local firewall in effect and the token taken from the variable, `create` prints `[Configuration] The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable`, never the value. hetzner-k3s does not call the API with this token itself, so a variable still exported for another project would otherwise reach every node unnoticed, and the firewall would then use that project's addresses. Check the project before exporting it.
+
+No configuration change is required.
+
 ## gVisor Pods Reach Services on Cilium Clusters - Tuesday, December 8, 2026
 
 With Cilium, pods running under gVisor could not reach ClusterIP services, CoreDNS included, because Cilium translates service addresses in kernel socket hooks that gVisor's network stack never calls. With `addons.gvisor.enabled` set to true, hetzner-k3s now sets Cilium's `socketLB.hostNamespaceOnly`, which translates services at each pod's interface instead.
