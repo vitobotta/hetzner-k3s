@@ -26,7 +26,8 @@ readonly POD_CHAIN="HETZNER-K3S-METADATA"
 readonly K3S_BIN="/usr/local/bin/k3s"
 readonly KUBELET_KUBECONFIG="/var/lib/rancher/k3s/agent/kubelet.kubeconfig"
 readonly KUBELET_CLIENT_CERT="/var/lib/rancher/k3s/agent/client-kubelet.crt"
-readonly CSI_SELECTOR="app.kubernetes.io/name=hcloud-csi"
+# app.kubernetes.io/name=hcloud-csi, as a query string value.
+readonly CSI_SELECTOR_QUERY="app.kubernetes.io%2Fname%3Dhcloud-csi"
 readonly INTERVAL=5
 
 # k3s ships its own iptables for hosts without one.
@@ -125,10 +126,13 @@ resolve_node_name() {
 csi_pod_ips() {
     [ -n "$NODE_NAME" ] || return 1
 
-    "$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout=10s \
-        -n kube-system get pods --field-selector "spec.nodeName=$NODE_NAME" -l "$CSI_SELECTOR" \
-        -o jsonpath='{range .items[*]}{.status.podIP}{"\n"}{end}' 2>/dev/null |
-        grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u
+    # resourceVersion=0 is answered from the API server's cache on every version. A plain
+    # `kubectl get pods` is a consistent read, which Kubernetes before 1.31 serves from the
+    # datastore: every pod of kube-system, for every node, on every pass. A list a moment old is
+    # fine here, because the loop asks again 5 seconds later.
+    "$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout=10s get --raw \
+        "/api/v1/namespaces/kube-system/pods?resourceVersion=0&fieldSelector=spec.nodeName%3D${NODE_NAME}&labelSelector=${CSI_SELECTOR_QUERY}" 2>/dev/null |
+        grep -o '"podIP":"[0-9.]*"' | cut -d'"' -f4 | sort -u
     return "${PIPESTATUS[0]}"
 }
 

@@ -271,7 +271,8 @@ private def publisher_run(call : String, whoami : String, current : String, scen
 
     File.write("#{directory}/servers.json", servers)
     File.write("#{directory}/group.json", group)
-    File.write("#{directory}/lbs.json", load_balancers)
+    # Without the file the stubbed curl fails for the load balancers, and only for them.
+    File.write("#{directory}/lbs.json", load_balancers) unless scenario == "load_balancers_down"
     File.write("#{directory}/nodes.json", nodes)
     File.write("#{directory}/current", current)
 
@@ -371,6 +372,22 @@ describe "the node address publisher" do
     publisher_run("run_once && next_interval", "m1", "")[:output].should contain("\n30")
   end
 
+  it "keeps the current list if the load balancers cannot be listed and none are known yet" do
+    result = publisher_run("run_once; echo \"status=$?\"", "m1", "198.51.100.1\n198.51.100.50", "load_balancers_down")
+
+    result[:applied].should eq("")
+    result[:output].should contain("none are known yet, keeping the current list")
+    result[:output].should contain("status=1")
+  end
+
+  it "reuses the load balancers it knows if a later listing fails" do
+    result = publisher_run("LOAD_BALANCERS_KNOWN=true; LOAD_BALANCER_IPS=198.51.100.50; run_once", "m1", "", "load_balancers_down")
+
+    result[:output].should contain("reusing the last known addresses")
+    result[:applied].should contain("198.51.100.50")
+    result[:applied].should contain("198.51.100.2")
+  end
+
   it "publishes nothing when the cluster has no server, load balancer or Ready node" do
     result = publisher_run("run_once", "m1", "198.51.100.1", "empty")
 
@@ -401,7 +418,7 @@ private def guard_run(call : String, csi_pod : String = "10.244.1.5", k3s : Bool
       write_executable("#{directory}/k3s", <<-BASH)
         case "$*" in
           *"auth whoami"*) echo x >> "#{directory}/whoami-calls"; #{whoami ? %(echo "system:node:w1") : "exit 1"} ;;
-          *"get pods"*) echo "$*" > "#{directory}/pods-call"; printf '#{csi_pod}\\n' ;;
+          *"get --raw"*) echo "$*" > "#{directory}/pods-call"; printf '{"items":[{"status":{"podIP":"#{csi_pod}","podIPs":[{"ip":"#{csi_pod}"}]}}]}' ;;
           *) exit 1 ;;
         esac
         BASH
@@ -486,9 +503,11 @@ describe Kubernetes::MetadataGuard do
     result[:output_rules].should eq(["-d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT --reject-with icmp-port-unreachable"])
     result[:chain].should eq(["-A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN", "-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP"])
     result[:prerouting].should eq(["-d 169.254.169.254/32 -j HETZNER-K3S-METADATA"])
-    result[:pods_call].should contain("spec.nodeName=w1")
-    result[:pods_call].should contain("app.kubernetes.io/name=hcloud-csi")
-    result[:pods_call].should contain("-n kube-system")
+    result[:pods_call].should contain("/api/v1/namespaces/kube-system/pods?")
+    result[:pods_call].should contain("fieldSelector=spec.nodeName%3Dw1")
+    result[:pods_call].should contain("labelSelector=app.kubernetes.io%2Fname%3Dhcloud-csi")
+    # Answered from the API server's cache, also before Kubernetes 1.31.
+    result[:pods_call].should contain("resourceVersion=0")
   end
 
   it "writes the chain in one transaction, before the jump to it" do
@@ -540,7 +559,7 @@ describe Kubernetes::MetadataGuard do
   it "takes the node name from the kubelet certificate when auth whoami is not available" do
     result = guard_run("update_pod_rules", whoami: false)
 
-    result[:pods_call].should contain("spec.nodeName=w2")
+    result[:pods_call].should contain("spec.nodeName%3Dw2")
     result[:openssl_call].should contain("-in /var/lib/rancher/k3s/agent/client-kubelet.crt")
     result[:chain].first.should eq("-A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN")
   end

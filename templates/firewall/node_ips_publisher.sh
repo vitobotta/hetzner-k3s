@@ -225,8 +225,13 @@ run_once() {
         if cluster_load_balancer_ips "$token" "$SERVERS"; then
             LOAD_BALANCER_IPS=$FOUND_LOAD_BALANCER_IPS
             LOAD_BALANCERS_KNOWN=true
-        else
+        elif [ "$LOAD_BALANCERS_KNOWN" = "true" ]; then
             log "Could not list the load balancers, reusing the last known addresses"
+        else
+            # Nothing to reuse right after a start: a list without them would cut off the load
+            # balancers the published one still holds.
+            log "Could not list the load balancers and none are known yet, keeping the current list"
+            return 1
         fi
     fi
     unset token
