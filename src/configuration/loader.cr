@@ -82,6 +82,10 @@ class Configuration::Loader
       @output.puts "[Configuration] #{notice}"
     end
 
+    if notice = settings.ips_token_source_notice
+      @output.puts "[Configuration] #{notice}"
+    end
+
     settings.dot_env_notices.each do |notice|
       @output.puts "[Configuration] #{notice}"
     end

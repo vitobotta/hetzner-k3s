@@ -45,16 +45,23 @@ private def deploy(yaml : String) : String
   script
 end
 
-# Sets or clears HETZNER_IPS_TOKEN for one example. The `.env` values loaded by an earlier example
-# are cleared too, so a key left behind cannot supply the token here.
-private def with_ips_token_env(value : String?, &)
-  previous = ENV["HETZNER_IPS_TOKEN"]?
-  value ? (ENV["HETZNER_IPS_TOKEN"] = value) : ENV.delete("HETZNER_IPS_TOKEN")
+# Runs one example with every secret variable cleared and nothing left from a `.env` read by an
+# earlier example, then restores the caller's values. HCLOUD_TOKEN or HETZNER_IPS_TOKEN exported in
+# the shell that runs the specs would otherwise decide which token the examples see.
+private def with_clean_secrets(&)
+  previous = Configuration::SecretEnvironment::KEYS.to_h { |name| {name, ENV[name]?} }
+  Configuration::SecretEnvironment::KEYS.each { |name| ENV.delete(name) }
   Configuration::SecretEnvironment.reset
   yield
 ensure
-  previous ? (ENV["HETZNER_IPS_TOKEN"] = previous) : ENV.delete("HETZNER_IPS_TOKEN")
   Configuration::SecretEnvironment.reset
+  previous.try &.each { |name, value| value.nil? ? ENV.delete(name) : (ENV[name] = value) }
+end
+
+# Sets HETZNER_IPS_TOKEN for one example; `with_clean_secrets` around it puts the old value back.
+private def with_ips_token_env(value : String, &)
+  ENV["HETZNER_IPS_TOKEN"] = value
+  yield
 end
 
 private def decoded(script : String, path : String) : String
@@ -117,6 +124,8 @@ private def inflate(bytes : Bytes) : String
 end
 
 describe "the local firewall token" do
+  around_each { |example| with_clean_secrets { example.run } }
+
   it "is no longer embedded in the rendered script" do
     rendered = decoded(deploy(firewall_yaml), "/usr/local/bin/firewall.sh")
 
@@ -168,14 +177,12 @@ describe "the local firewall token" do
       env_path = File.join(directory, ".env")
       File.write(env_path, "HETZNER_IPS_TOKEN=read-only-from-dotenv\n")
       File.chmod(env_path, 0o600)
-      Configuration::SecretEnvironment.reset
       loader = Configuration::Loader.new(config_path, nil, false, IO::Memory.new)
       setup = InspectableFirewallSetup.new(loader.settings, Util::SSH.new("/nonexistent/key"))
       setup.deploy_through(RoutingSpec.master)
 
       decoded(setup.recording.scripts.first, "/etc/hetzner-k3s/hetzner-ips-token").should eq("read-only-from-dotenv")
     ensure
-      Configuration::SecretEnvironment.reset
       FileUtils.rm_rf(directory)
     end
   end
@@ -201,6 +208,8 @@ describe "the local firewall token" do
 end
 
 describe Configuration::Validators::NetworkingConfig::PublicNetwork do
+  around_each { |example| with_clean_secrets { example.run } }
+
   it "accepts an unset token" do
     errors = [] of String
     settings = Configuration::Main.from_yaml(firewall_yaml)
@@ -210,13 +219,11 @@ describe Configuration::Validators::NetworkingConfig::PublicNetwork do
   end
 
   it "rejects an empty token when nothing else supplies one" do
-    with_ips_token_env(nil) do
-      errors = [] of String
-      settings = Configuration::Main.from_yaml(firewall_yaml(ips_token: "  "))
-      Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
+    errors = [] of String
+    settings = Configuration::Main.from_yaml(firewall_yaml(ips_token: "  "))
+    Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
 
-      errors.join.should contain("networking.public_network.hetzner_ips_token is set but empty")
-    end
+    errors.join.should contain("networking.public_network.hetzner_ips_token is set but empty")
   end
 
   it "accepts an empty token key when HETZNER_IPS_TOKEN supplies it" do
@@ -232,6 +239,8 @@ describe Configuration::Validators::NetworkingConfig::PublicNetwork do
 end
 
 describe "at runtime" do
+  around_each { |example| with_clean_secrets { example.run } }
+
   it "sends the token from the file and returns the fetched addresses" do
     directory = File.tempname("firewall-token")
     Dir.mkdir(directory)

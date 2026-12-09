@@ -37,6 +37,17 @@ class Configuration::Main
     "HCLOUD_TOKEN is set and differs from hetzner_token in the configuration file, using the one from HCLOUD_TOKEN"
   end
 
+  # The read-only token is the one secret hetzner-k3s never uses itself, so a value still exported
+  # for another project fails nothing and reaches every node. Without this line nothing in the output
+  # says the variable is in use. `.env` has its own "Read ... from" line. Never prints the value.
+  def ips_token_source_notice : String?
+    return nil unless networking.local_firewall_in_effect?
+    return nil unless networking.public_network.hetzner_ips_token_from_config.to_s.blank?
+    return nil unless Configuration::SecretEnvironment.from_environment("HETZNER_IPS_TOKEN")
+
+    "The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable"
+  end
+
   # One line for each key read from `.env` that a higher source shadows, naming the source in use.
   # The loader prints "Read X from .env" first, and without this a token exported for another
   # project, or a placeholder in the file, would win while that line suggests `.env` is in use.

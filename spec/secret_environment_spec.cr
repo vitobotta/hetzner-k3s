@@ -296,6 +296,49 @@ describe Configuration::SecretEnvironment do
     end
   end
 
+  describe "the notice for the read-only token from the environment" do
+    it "names the variable while it supplies the local firewall token" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config(false)).ips_token_source_notice.should eq(
+          "The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable"
+        )
+      end
+    end
+
+    it "stays quiet if the configuration file sets the token" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        yaml = RoutingSpec.config(false).sub("public_network:\n", "public_network:\n    hetzner_ips_token: ips-from-config\n")
+        Configuration::Main.from_yaml(yaml).ips_token_source_notice.should be_nil
+      end
+    end
+
+    it "stays quiet without the local firewall" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).ips_token_source_notice.should be_nil
+      end
+    end
+
+    it "stays quiet if the token comes from .env, which has its own line" do
+      with_secret_env(dot_env: {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config(false)).ips_token_source_notice.should be_nil
+      end
+    end
+
+    it "is printed by the loader without the value" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        File.tempfile("ips-notice", ".yaml") do |file|
+          file.print(RoutingSpec.config(false))
+          file.flush
+          output = IO::Memory.new
+          Configuration::Loader.new(file.path, nil, false, output)
+
+          output.to_s.should contain("[Configuration] The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable")
+          output.to_s.should_not contain("ips-from-env")
+        end
+      end
+    end
+  end
+
   describe "the Hetzner token" do
     it "keeps HCLOUD_TOKEN ahead of the configuration file" do
       with_secret_env({"HCLOUD_TOKEN" => "from-env"}, {"HCLOUD_TOKEN" => "from-dotenv"}) do
