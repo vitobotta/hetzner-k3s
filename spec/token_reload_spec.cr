@@ -79,11 +79,21 @@ private class RecordingReload < Kubernetes::Software::Hetzner::TokenReload
   end
 end
 
+# Clears every secret variable while the loader reads the config, and restores the caller's values
+# afterwards, so an HCLOUD_TOKEN exported in the shell that runs the specs does not replace the
+# token the examples write into the config.
 private def with_loader(yaml : String, &)
+  previous = Configuration::SecretEnvironment::KEYS.to_h { |name| {name, ENV[name]?} }
+  Configuration::SecretEnvironment::KEYS.each { |name| ENV.delete(name) }
+  Configuration::SecretEnvironment.reset
+
   RoutingSpec.with_loader(yaml.sub("hetzner_token: \"\"", "hetzner_token: new-token")) do |loader|
     LoaderHolder.loader = loader
     yield loader
   end
+ensure
+  Configuration::SecretEnvironment.reset
+  previous.try &.each { |name, value| value.nil? ? ENV.delete(name) : (ENV[name] = value) }
 end
 
 private def restarted_names(reloader : RecordingReload) : Array(String)
