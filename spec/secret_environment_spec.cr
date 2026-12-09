@@ -182,6 +182,13 @@ describe Configuration::SecretEnvironment do
       end
     end
 
+    it "applies to the read-only token for the local firewall" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}, {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Models::NetworkingConfig::PublicNetwork.from_yaml(%(hetzner_ips_token: "")).hetzner_ips_token.should eq("ips-from-env")
+        Configuration::Models::NetworkingConfig::PublicNetwork.from_yaml("hetzner_ips_token: ips-from-config").hetzner_ips_token.should eq("ips-from-config")
+      end
+    end
+
     it "applies to the Tailscale auth key" do
       with_secret_env(dot_env: {"TAILSCALE_AUTH_KEY" => "tskey-from-dotenv"}) do
         Configuration::Models::NetworkingConfig::Tailscale.from_yaml("enabled: true").auth_key.should eq("tskey-from-dotenv")
@@ -238,6 +245,29 @@ describe Configuration::SecretEnvironment do
         Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should eq(
           ["TAILSCALE_AUTH_KEY in /specs/.env is not used, the TAILSCALE_AUTH_KEY environment variable is set"]
         )
+      end
+    end
+
+    it "names the variable that wins over the read-only token in .env" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}, {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should eq(
+          ["HETZNER_IPS_TOKEN in /specs/.env is not used, the HETZNER_IPS_TOKEN environment variable is set"]
+        )
+      end
+    end
+
+    it "names the read-only token in the configuration file that wins over .env" do
+      with_secret_env(dot_env: {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        yaml = RoutingSpec.config.sub("public_network:\n", "public_network:\n    hetzner_ips_token: ips-from-config\n")
+        Configuration::Main.from_yaml(yaml).dot_env_notices.should eq(
+          ["HETZNER_IPS_TOKEN in /specs/.env is not used, networking.public_network.hetzner_ips_token in the configuration file has a value"]
+        )
+      end
+    end
+
+    it "says nothing while .env supplies the read-only token" do
+      with_secret_env(dot_env: {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).dot_env_notices.should be_empty
       end
     end
 

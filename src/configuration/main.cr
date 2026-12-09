@@ -73,6 +73,8 @@ class Configuration::Main
 
   private def dot_env_config_values(key : String) : Tuple(String, Array(String))
     case key
+    when "HETZNER_IPS_TOKEN"
+      {"networking.public_network.hetzner_ips_token", [networking.public_network.hetzner_ips_token_from_config.to_s]}
     when "ROBOT_USER"
       {"external.robot_user", robot_external_configs.map(&.robot_user_from_config)}
     when "ROBOT_PASSWORD"

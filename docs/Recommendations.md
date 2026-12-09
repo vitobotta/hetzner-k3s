@@ -199,7 +199,7 @@ k3s_upgrade_concurrency: 2  # Can upgrade more nodes simultaneously
 The local firewall needs a Hetzner token for a single read-only call: it lists the cluster's own server addresses so the node set can be kept current. Nothing else on a node uses that token, so you can supply a dedicated one that cannot create, resize or delete anything:
 
 1. In the Hetzner Console open the project, go to Security, API tokens, and generate a token restricted to read access.
-2. Set it as `networking.public_network.hetzner_ips_token` in the cluster config.
+2. Set it as `networking.public_network.hetzner_ips_token` in the cluster config, or set `HETZNER_IPS_TOKEN` in the environment or in the `.env` file next to the config, so the token stays out of a committed file.
 
 hetzner-k3s no longer embeds the token in `/usr/local/bin/firewall.sh`, which is world readable. It writes it to `/etc/hetzner-k3s/hetzner-ips-token` with mode `0600` instead, before the script, in both the cloud-init and the SSH deploy paths.
 

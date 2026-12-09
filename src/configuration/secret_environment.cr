@@ -12,6 +12,7 @@ module Configuration::SecretEnvironment
 
   KEYS = %w[
     HCLOUD_TOKEN
+    HETZNER_IPS_TOKEN
     ROBOT_USER
     ROBOT_PASSWORD
     TAILSCALE_AUTH_KEY
