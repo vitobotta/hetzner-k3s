@@ -21,7 +21,7 @@ class Kubernetes::Software::Installer
 
   def install_all(first_master, masters, ssh, autoscaling_worker_node_pools)
     install_cni_if_needed
-    Kubernetes::Software::MetadataServicePolicy.new(@configuration, @settings).install
+    install_metadata_service_policy
     create_hetzner_secret
     install_hetzner_cloud_controller_manager_if_enabled
     # After the Cloud Controller Manager: until it initialises a node, the node carries the
@@ -39,6 +39,11 @@ class Kubernetes::Software::Installer
   # worker-to-worker path and single-master clusters are not rejected early.
   def validate_cni_connectivity_if_needed
     Kubernetes::Software::Cilium.new(@configuration, @settings).validate_network_connectivity if cilium_enabled?
+  end
+
+  # Right after the CNI, before any other addon starts a pod.
+  private def install_metadata_service_policy
+    Kubernetes::Software::MetadataServicePolicy.new(@configuration, @settings).install
   end
 
   private def install_cni_if_needed

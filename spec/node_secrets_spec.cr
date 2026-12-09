@@ -5,6 +5,10 @@ require "../src/kubernetes/metadata_guard"
 require "../src/kubernetes/software/metadata_service_policy"
 require "../src/configuration/validators/networking_config/metadata_service"
 require "../src/hetzner/instance/create"
+require "../src/kubernetes/installer"
+require "../src/kubernetes/control_plane/setup"
+require "../src/kubernetes/software/hetzner/cloud_controller_manager"
+require "../src/configuration/validators/networking"
 
 # No Hetzner token may reach a node: not in cloud-init, not over SSH, not in a file. The local
 # firewall learns the node addresses from a ConfigMap the masters publish, and pods cannot read the
@@ -187,9 +191,15 @@ describe "the node address list on a node" do
       else
         write_executable("#{directory}/k3s", "exit 1\n")
       end
+      # A bare `ipset list -n` fails, as it does when grep closes the pipe early on a host with many
+      # sets: the set has to be asked for by name.
       stubs = <<-BASH
         ipset() {
-          if [ "$*" = "list -n" ]; then echo nodes; else printf 'Name: nodes\\nMembers:\\n%s\\n' "#{members}"; fi
+          case "$*" in
+            "list -n nodes") echo nodes ;;
+            "list nodes") printf 'Name: nodes\\nMembers:\\n%s\\n' "#{members}" ;;
+            *) return 1 ;;
+          esac
         }
         BASH
       output = run_bash(stubs + "\n" + without_main(rendered, "desired_node_ips"), directory)
@@ -216,78 +226,99 @@ describe "the node address list on a node" do
   end
 end
 
+PUBLISHER_TOKEN = "secret-hcloud-token"
+
+private def publisher_run(call : String, whoami : String, current : String, scenario : String = "normal")
+  token = PUBLISHER_TOKEN
+  result = {output: "", applied: "", curl_args: "", headers: ""}
+  in_temp_directory do |directory|
+    rendered = Crinja.render(Kubernetes::LocalFirewall::Setup::PUBLISHER_SCRIPT, {cluster_name: "c1", node_groups: "c1-auto c1-gpu"})
+      .gsub("/usr/local/bin/k3s", "#{directory}/k3s")
+      .gsub("/etc/rancher/k3s/k3s.yaml", "#{directory}/admin.kubeconfig")
+      .gsub("/var/lib/rancher/k3s/agent/kubelet.kubeconfig", "#{directory}/kubelet.kubeconfig")
+
+    servers = {servers: [{id: 1, labels: {role: "master"}, public_net: {ipv4: {ip: "198.51.100.1"}}},
+                         {id: 2, labels: {role: "worker"}, public_net: {ipv4: {ip: "198.51.100.2"}}}],
+               meta: {pagination: {next_page: nil}}}.to_json
+    group = {servers: [{id: 3, labels: {"hcloud/node-group" => "c1-auto"}, public_net: {ipv4: {ip: "198.51.100.3"}}}],
+             meta:    {pagination: {next_page: nil}}}.to_json
+    load_balancers = {load_balancers: [
+      {public_net: {ipv4: {ip: "198.51.100.50"}}, targets: [{type: "server", server: {id: 2}}]},
+      {public_net: {ipv4: {ip: "198.51.100.60"}}, targets: [{type: "label_selector", label_selector: {selector: "cluster=c1,role=master"}}]},
+      {public_net: {ipv4: {ip: "203.0.113.99"}}, targets: [{type: "server", server: {id: 77}}]},
+    ], meta: {pagination: {next_page: nil}}}.to_json
+    nodes = {items: [
+      {status: {conditions: [{type: "Ready", status: "True"}], addresses: [{type: "ExternalIP", address: "198.51.100.1"}, {type: "Hostname", address: "m1"}]}},
+      {status: {conditions: [{type: "Ready", status: "True"}], addresses: [{type: "InternalIP", address: "198.51.100.20"}]}},
+      {status: {conditions: [{type: "Ready", status: "False"}], addresses: [{type: "ExternalIP", address: "203.0.113.66"}]}},
+    ]}.to_json
+
+    case scenario
+    when "paged"
+      # A first page of 50 servers padded the way the API embeds the server type and the image,
+      # about 150 KiB in total, so that no page or accumulated list fits in one argument.
+      padding = "x" * 3000
+      page_one = (1..50).map { |n| {id: 100 + n, server_type: {prices: padding}, public_net: {ipv4: {ip: "198.51.101.#{n}"}}} }
+      servers = {servers: page_one, meta: {pagination: {next_page: 2}}}.to_json
+      File.write("#{directory}/servers2.json", {servers: [{id: 200, server_type: {prices: padding}, public_net: {ipv4: {ip: "198.51.100.77"}}}],
+                                                meta:    {pagination: {next_page: nil}}}.to_json)
+    when "empty"
+      servers = {servers: [] of String, meta: {pagination: {next_page: nil}}}.to_json
+      group = servers
+      load_balancers = {load_balancers: [] of String, meta: {pagination: {next_page: nil}}}.to_json
+      nodes = {items: [{status: {conditions: [{type: "Ready", status: "False"}], addresses: [{type: "ExternalIP", address: "203.0.113.66"}]}}]}.to_json
+    end
+
+    File.write("#{directory}/servers.json", servers)
+    File.write("#{directory}/group.json", group)
+    File.write("#{directory}/lbs.json", load_balancers)
+    File.write("#{directory}/nodes.json", nodes)
+    File.write("#{directory}/current", current)
+
+    write_executable("#{directory}/k3s", <<-BASH)
+      d=#{directory}
+      case "$*" in
+        *"auth whoami"*) echo "system:node:#{whoami}" ;;
+        *"get nodes -l node-role.kubernetes.io/control-plane=true"*) printf 'm1 True\\nm2 True\\nm0 False\\n' ;;
+        *"get secret hcloud"*) printf '%s' "$(printf '%s' '#{token}' | base64)" ;;
+        *"get nodes -o json"*) cat "$d/nodes.json" ;;
+        *"get configmap hetzner-k3s-node-ips"*) cat "$d/current" ;;
+        *"create configmap"*) cat ;;
+        *"apply -f -"*) cat > "$d/applied" ;;
+        *) echo "unexpected k3s $*" >&2; exit 1 ;;
+      esac
+      BASH
+
+    stubs = <<-BASH
+      curl() {
+        echo "$*" >> "#{directory}/curl-args"
+        cat >> "#{directory}/headers"
+        case "$*" in
+          *servers*node-group*) cat "#{directory}/group.json" ;;
+          *servers*page=2*) cat "#{directory}/servers2.json" ;;
+          *servers*) cat "#{directory}/servers.json" ;;
+          *load_balancers*) cat "#{directory}/lbs.json" ;;
+        esac
+      }
+      BASH
+
+    output = run_bash(stubs + "\n" + without_main(rendered, call), directory)
+    read = ->(name : String) { File.exists?("#{directory}/#{name}") ? File.read("#{directory}/#{name}") : "" }
+    result = {output: output[:output] + (output[:status].success? ? "" : "\nexit=#{output[:status].exit_code}"),
+              applied: read.call("applied"), curl_args: read.call("curl-args"), headers: read.call("headers")}
+  end
+  result
+end
+
 describe "the node address publisher" do
-  token = "secret-hcloud-token"
+  token = PUBLISHER_TOKEN
 
   # A Hetzner API and a cluster in miniature: two servers of the cluster, one autoscaled server of
   # its node group, one load balancer in front of a cluster server and one in front of somebody
   # else's server; three nodes, one of them NotReady.
-  run = ->(call : String, whoami : String, current : String) do
-    result = {output: "", applied: "", curl_args: "", headers: ""}
-    in_temp_directory do |directory|
-      rendered = Crinja.render(Kubernetes::LocalFirewall::Setup::PUBLISHER_SCRIPT, {cluster_name: "c1", node_groups: "c1-auto c1-gpu"})
-        .gsub("/usr/local/bin/k3s", "#{directory}/k3s")
-        .gsub("/etc/rancher/k3s/k3s.yaml", "#{directory}/admin.kubeconfig")
-        .gsub("/var/lib/rancher/k3s/agent/kubelet.kubeconfig", "#{directory}/kubelet.kubeconfig")
-
-      servers = {servers: [{id: 1, labels: {role: "master"}, public_net: {ipv4: {ip: "198.51.100.1"}}},
-                           {id: 2, labels: {role: "worker"}, public_net: {ipv4: {ip: "198.51.100.2"}}}],
-                 meta: {pagination: {next_page: nil}}}.to_json
-      group = {servers: [{id: 3, labels: {"hcloud/node-group" => "c1-auto"}, public_net: {ipv4: {ip: "198.51.100.3"}}}],
-               meta:    {pagination: {next_page: nil}}}.to_json
-      load_balancers = {load_balancers: [
-        {public_net: {ipv4: {ip: "198.51.100.50"}}, targets: [{type: "server", server: {id: 2}}]},
-        {public_net: {ipv4: {ip: "198.51.100.60"}}, targets: [{type: "label_selector", label_selector: {selector: "cluster=c1,role=master"}}]},
-        {public_net: {ipv4: {ip: "203.0.113.99"}}, targets: [{type: "server", server: {id: 77}}]},
-      ], meta: {pagination: {next_page: nil}}}.to_json
-      nodes = {items: [
-        {status: {conditions: [{type: "Ready", status: "True"}], addresses: [{type: "ExternalIP", address: "198.51.100.1"}, {type: "Hostname", address: "m1"}]}},
-        {status: {conditions: [{type: "Ready", status: "True"}], addresses: [{type: "InternalIP", address: "198.51.100.20"}]}},
-        {status: {conditions: [{type: "Ready", status: "False"}], addresses: [{type: "ExternalIP", address: "203.0.113.66"}]}},
-      ]}.to_json
-
-      File.write("#{directory}/servers.json", servers)
-      File.write("#{directory}/group.json", group)
-      File.write("#{directory}/lbs.json", load_balancers)
-      File.write("#{directory}/nodes.json", nodes)
-      File.write("#{directory}/current", current)
-
-      write_executable("#{directory}/k3s", <<-BASH)
-        d=#{directory}
-        case "$*" in
-          *"auth whoami"*) echo "system:node:#{whoami}" ;;
-          *"get nodes -l node-role.kubernetes.io/control-plane=true"*) printf 'm1 True\\nm2 True\\nm0 False\\n' ;;
-          *"get secret hcloud"*) printf '%s' "$(printf '%s' '#{token}' | base64)" ;;
-          *"get nodes -o json"*) cat "$d/nodes.json" ;;
-          *"get configmap hetzner-k3s-node-ips"*) cat "$d/current" ;;
-          *"create configmap"*) cat ;;
-          *"apply -f -"*) cat > "$d/applied" ;;
-          *) echo "unexpected k3s $*" >&2; exit 1 ;;
-        esac
-        BASH
-
-      stubs = <<-BASH
-        curl() {
-          echo "$*" >> "#{directory}/curl-args"
-          cat >> "#{directory}/headers"
-          case "$*" in
-            *servers*node-group*) cat "#{directory}/group.json" ;;
-            *servers*) cat "#{directory}/servers.json" ;;
-            *load_balancers*) cat "#{directory}/lbs.json" ;;
-          esac
-        }
-        BASH
-
-      output = run_bash(stubs + "\n" + without_main(rendered, call), directory)
-      read = ->(name : String) { File.exists?("#{directory}/#{name}") ? File.read("#{directory}/#{name}") : "" }
-      result = {output: output[:output] + (output[:status].success? ? "" : "\nexit=#{output[:status].exit_code}"),
-                applied: read.call("applied"), curl_args: read.call("curl-args"), headers: read.call("headers")}
-    end
-    result
-  end
 
   it "publishes the cluster's servers, its load balancers and its Ready nodes, and nothing else" do
-    result = run.call("run_once", "m1", "")
+    result = publisher_run("run_once", "m1", "")
 
     result[:output].should contain("Published 6 node addresses")
     published = result[:applied]
@@ -297,14 +328,14 @@ describe "the node address publisher" do
   end
 
   it "lists the cluster's servers and its node groups by label" do
-    args = run.call("run_once", "m1", "")[:curl_args]
+    args = publisher_run("run_once", "m1", "")[:curl_args]
 
     args.should contain("label_selector=cluster%3Dc1")
     args.should contain("label_selector=hcloud%2Fnode-group%20in%20%28c1-auto%2Cc1-gpu%29")
   end
 
   it "hands the token to curl on stdin, never on the command line" do
-    result = run.call("run_once", "m1", "")
+    result = publisher_run("run_once", "m1", "")
 
     result[:headers].should contain("Authorization: Bearer #{token}")
     result[:curl_args].should_not contain(token)
@@ -314,16 +345,104 @@ describe "the node address publisher" do
 
   it "writes nothing when the list has not changed" do
     current = "198.51.100.1\n198.51.100.2\n198.51.100.20\n198.51.100.3\n198.51.100.50\n198.51.100.60"
-    result = run.call("run_once", "m1", current)
+    result = publisher_run("run_once", "m1", current)
 
     result[:applied].should eq("")
     result[:output].should_not contain("Published")
   end
 
   it "runs on the first Ready master only" do
-    run.call(%(is_leader && echo leader || echo follower), "m1", "")[:output].should contain("leader")
-    run.call(%(is_leader && echo leader || echo follower), "m2", "")[:output].should contain("follower")
+    publisher_run(%(is_leader && echo leader || echo follower), "m1", "")[:output].should contain("leader")
+    publisher_run(%(is_leader && echo leader || echo follower), "m2", "")[:output].should contain("follower")
   end
+
+  it "reads every page of a list too large for one command line argument" do
+    result = publisher_run("run_once && echo \"pages=$SERVER_PAGES lists=$SERVER_LISTS next=$(next_interval)\"", "m1", "", "paged")
+
+    result[:output].should contain("Published")
+    result[:applied].should contain("198.51.100.77")
+    result[:applied].should contain("198.51.101.50")
+    result[:curl_args].should contain("page=2")
+    # Two pages of the cluster list and one of the node groups: the next run waits two intervals.
+    result[:output].should contain("pages=3 lists=2 next=60")
+  end
+
+  it "waits one interval after a run that needed one page per list" do
+    publisher_run("run_once && next_interval", "m1", "")[:output].should contain("\n30")
+  end
+
+  it "publishes nothing when the cluster has no server, load balancer or Ready node" do
+    result = publisher_run("run_once", "m1", "198.51.100.1", "empty")
+
+    result[:applied].should eq("")
+    result[:output].should contain("The computed list is empty, keeping the current one")
+  end
+end
+
+# Runs functions of the real guard script against an iptables that keeps its state in files: the
+# OUTPUT rules, the PREROUTING jumps and the HETZNER-K3S-METADATA chain. `k3s: false` leaves the
+# k3s binary out, `whoami: false` makes `kubectl auth whoami` fail as on Kubernetes before 1.28.
+private def guard_run(call : String, csi_pod : String = "10.244.1.5", k3s : Bool = true, whoami : Bool = true,
+                      cluster_cidr : String? = nil, restore_fails : Bool = false)
+  result = {status: Process::Status.new(0), output: "", calls: [] of String, output_rules: [] of String, prerouting: [] of String,
+            chain: [] of String, restore_input: "", pods_call: "", whoami_calls: 0, openssl_call: ""}
+  in_temp_directory do |directory|
+    rendered = ""
+    RoutingSpec.with_loader(public_yaml(cni: "flannel")) { |loader| rendered = Kubernetes::MetadataGuard.render_script(loader.settings) }
+    rendered = rendered.gsub("/usr/local/bin/k3s", "#{directory}/k3s")
+      .gsub("/var/lib/rancher/k3s/agent/kubelet.kubeconfig", "#{directory}/kubelet.kubeconfig")
+    if cluster_cidr
+      rendered.should contain(%(readonly CLUSTER_CIDR="10.244.0.0/16"))
+      rendered = rendered.sub(%(readonly CLUSTER_CIDR="10.244.0.0/16"), %(readonly CLUSTER_CIDR="#{cluster_cidr}"))
+    end
+    File.write("#{directory}/kubelet.kubeconfig", "")
+    File.write("#{directory}/restore-fails", "") if restore_fails
+    if k3s
+      write_executable("#{directory}/k3s", <<-BASH)
+        case "$*" in
+          *"auth whoami"*) echo x >> "#{directory}/whoami-calls"; #{whoami ? %(echo "system:node:w1") : "exit 1"} ;;
+          *"get pods"*) echo "$*" > "#{directory}/pods-call"; printf '#{csi_pod}\\n' ;;
+          *) exit 1 ;;
+        esac
+        BASH
+    end
+
+    stubs = <<-BASH
+      GUARD_SPEC=#{directory}
+      iptables() {
+        [ "$1" = "-w" ] && shift
+        local args="$*"
+        echo "$args" >> "$GUARD_SPEC/calls"
+        case "$args" in
+          "-C OUTPUT "*) grep -qxF -- "${args#-C OUTPUT }" "$GUARD_SPEC/output" 2>/dev/null ;;
+          "-I OUTPUT 1 "*) echo "${args#-I OUTPUT 1 }" >> "$GUARD_SPEC/output" ;;
+          "-t raw -C PREROUTING "*) grep -qxF -- "${args#-t raw -C PREROUTING }" "$GUARD_SPEC/prerouting" 2>/dev/null ;;
+          "-t raw -I PREROUTING 1 "*) echo "${args#-t raw -I PREROUTING 1 }" >> "$GUARD_SPEC/prerouting" ;;
+          "-t raw -S HETZNER-K3S-METADATA") [ -f "$GUARD_SPEC/chain" ] || return 1; echo "-N HETZNER-K3S-METADATA"; cat "$GUARD_SPEC/chain" ;;
+          *) return 1 ;;
+        esac
+      }
+      iptables-restore() {
+        echo "restore $*" >> "$GUARD_SPEC/calls"
+        cat > "$GUARD_SPEC/restore-input"
+        [ -f "$GUARD_SPEC/restore-fails" ] && return 1
+        grep '^-A HETZNER-K3S-METADATA ' "$GUARD_SPEC/restore-input" > "$GUARD_SPEC/chain"
+        return 0
+      }
+      openssl() {
+        echo "$*" > "$GUARD_SPEC/openssl-call"
+        printf 'subject=\\n    commonName                = system:node:w2\\n'
+      }
+      BASH
+
+    output = run_bash(stubs + "\n" + without_main(rendered, call), directory)
+    read = ->(name : String) { File.exists?("#{directory}/#{name}") ? File.read("#{directory}/#{name}") : "" }
+    lines = ->(name : String) { read.call(name).lines.reject(&.empty?) }
+    result = {status: output[:status], output: output[:output], calls: lines.call("calls"), output_rules: lines.call("output"),
+              prerouting: lines.call("prerouting"), chain: lines.call("chain"), restore_input: read.call("restore-input"),
+              pods_call: read.call("pods-call"), whoami_calls: lines.call("whoami-calls").size, openssl_call: read.call("openssl-call")}
+  end
+  result
 end
 
 describe Kubernetes::MetadataGuard do
@@ -361,42 +480,69 @@ describe Kubernetes::MetadataGuard do
   end
 
   it "rejects non-root processes and lets only the hcloud-csi pods of the node through" do
-    in_temp_directory do |directory|
-      rendered = ""
-      RoutingSpec.with_loader(public_yaml(cni: "flannel")) { |loader| rendered = Kubernetes::MetadataGuard.render_script(loader.settings) }
-      rendered = rendered.gsub("/usr/local/bin/k3s", "#{directory}/k3s")
-        .gsub("/var/lib/rancher/k3s/agent/kubelet.kubeconfig", "#{directory}/kubelet.kubeconfig")
-      File.write("#{directory}/kubelet.kubeconfig", "")
-      write_executable("#{directory}/k3s", <<-BASH)
-        case "$*" in
-          *"auth whoami"*) echo "system:node:w1" ;;
-          *"get pods"*) echo "$*" > "#{directory}/pods-call"; printf '10.244.1.5\\n' ;;
-        esac
-        BASH
-      stubs = <<-BASH
-        iptables() {
-          shift
-          echo "$*" >> "#{directory}/iptables"
-          case "$*" in
-            "-S OUTPUT"|"-t raw -S PREROUTING") echo "-P X ACCEPT" ;;
-            "-C "*|*" -C "*|"-D "*|*" -D "*) return 1 ;;
-          esac
-        }
-        BASH
+    result = guard_run("ensure_host_rule && update_pod_rules && ensure_host_rule && update_pod_rules")
 
-      output = run_bash(stubs + "\n" + without_main(rendered, "ensure_host_rule; update_pod_rules"), directory)
-      output[:status].success?.should be_true
+    result[:status].success?.should be_true
+    result[:output_rules].should eq(["-d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT --reject-with icmp-port-unreachable"])
+    result[:chain].should eq(["-A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN", "-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP"])
+    result[:prerouting].should eq(["-d 169.254.169.254/32 -j HETZNER-K3S-METADATA"])
+    result[:pods_call].should contain("spec.nodeName=w1")
+    result[:pods_call].should contain("app.kubernetes.io/name=hcloud-csi")
+    result[:pods_call].should contain("-n kube-system")
+  end
 
-      calls = File.read_lines("#{directory}/iptables")
-      calls.should contain("-I OUTPUT 1 -d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT --reject-with icmp-port-unreachable")
-      calls.should contain("-t raw -I PREROUTING 1 -d 169.254.169.254/32 -j HETZNER-K3S-METADATA")
-      allow = calls.index("-t raw -A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN").not_nil!
-      drop = calls.index("-t raw -A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP").not_nil!
-      allow.should be < drop
-      File.read("#{directory}/pods-call").should contain("spec.nodeName=w1")
-      File.read("#{directory}/pods-call").should contain("app.kubernetes.io/name=hcloud-csi")
-      File.read("#{directory}/pods-call").should contain("-n kube-system")
-    end
+  it "writes the chain in one transaction, before the jump to it" do
+    result = guard_run("update_pod_rules")
+
+    result[:restore_input].should eq("*raw\n:HETZNER-K3S-METADATA - [0:0]\n-A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN\n-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP\nCOMMIT\n")
+    result[:calls].should_not contain("-t raw -F HETZNER-K3S-METADATA")
+    result[:calls].count { |call| call.includes?(" -A HETZNER-K3S-METADATA") }.should eq(0)
+    restore = result[:calls].index("restore -w --noflush").not_nil!
+    jump = result[:calls].index("-t raw -I PREROUTING 1 -d 169.254.169.254/32 -j HETZNER-K3S-METADATA").not_nil!
+    restore.should be < jump
+  end
+
+  it "rebuilds a chain that something else rewrote, such as an iptables restore" do
+    stale = %(printf '%s\\n' '-A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN' '-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP' > "$GUARD_SPEC/chain")
+    result = guard_run(%(update_pod_rules && #{stale} && update_pod_rules), csi_pod: "10.244.1.9")
+
+    result[:chain].should eq(["-A HETZNER-K3S-METADATA -s 10.244.1.9/32 -j RETURN", "-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP"])
+    result[:calls].count("restore -w --noflush").should eq(2)
+  end
+
+  it "blocks pod traffic before k3s answers" do
+    result = guard_run("update_pod_rules", k3s: false)
+
+    result[:status].success?.should be_true
+    result[:chain].should eq(["-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP"])
+    result[:prerouting].should eq(["-d 169.254.169.254/32 -j HETZNER-K3S-METADATA"])
+  end
+
+  it "drops the IPv4 pod network of a dual-stack cluster_cidr" do
+    result = guard_run("update_pod_rules", cluster_cidr: "10.244.0.0/16,fd00:10:244::/56")
+
+    result[:chain].should eq(["-A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN", "-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP"])
+  end
+
+  it "says the pod traffic is blocked only once the chain is written" do
+    result = guard_run("update_pod_rules", restore_fails: true)
+
+    result[:status].success?.should be_false
+    result[:output].should_not contain("pod traffic blocked")
+  end
+
+  it "asks for the node name once" do
+    result = guard_run("update_pod_rules && update_pod_rules && update_pod_rules")
+
+    result[:whoami_calls].should eq(1)
+  end
+
+  it "takes the node name from the kubelet certificate when auth whoami is not available" do
+    result = guard_run("update_pod_rules", whoami: false)
+
+    result[:pods_call].should contain("spec.nodeName=w2")
+    result[:openssl_call].should contain("-in /var/lib/rancher/k3s/agent/client-kubelet.crt")
+    result[:chain].first.should eq("-A HETZNER-K3S-METADATA -s 10.244.1.5/32 -j RETURN")
   end
 end
 
@@ -441,25 +587,373 @@ describe Configuration::Validators::NetworkingConfig::MetadataService do
   end
 end
 
+# Runs the real runner with `sh -c`, the way sshd starts it with a POSIX login shell.
+private def run_remote_runner(input : String, directory : String, path : String? = nil)
+  Dir.mkdir_p("#{directory}/tmp")
+  output = IO::Memory.new
+  env = {"TMPDIR" => "#{directory}/tmp", "SHELL" => "/bin/sh"}
+  env["PATH"] = path if path
+  status = Process.run("sh", ["-c", Util::SSH::REMOTE_RUNNER], env: env, input: IO::Memory.new(input), output: output, error: output)
+  {status: status, output: output.to_s}
+end
+
 describe "the remote side of an SSH command" do
   it "reads the command from stdin, keeps its exit status and leaves no file behind" do
     in_temp_directory do |directory|
-      Dir.mkdir("#{directory}/tmp")
-      output = IO::Memory.new
-      status = Process.run("sh", ["-c", Util::SSH::REMOTE_RUNNER],
-        env: {"TMPDIR" => "#{directory}/tmp", "SHELL" => "/bin/sh"},
-        input: IO::Memory.new("echo from-script\nif read line; then echo read-stdin; fi\nexit 7\n"),
-        output: output, error: output)
+      result = run_remote_runner(Util::SSH.remote_payload("echo from-script\nif read line; then echo read-stdin; fi\nexit 7"), directory)
 
-      status.exit_code.should eq(7)
-      output.to_s.should contain("from-script")
-      output.to_s.should_not contain("read-stdin")
+      result[:status].exit_code.should eq(7)
+      result[:output].should contain("from-script")
+      result[:output].should_not contain("read-stdin")
       Dir.children("#{directory}/tmp").should be_empty
     end
   end
 
-  it "is the only command on the ssh command line" do
-    Util::SSH::REMOTE_RUNNER.should_not contain("k3s")
-    Util::SSH::REMOTE_RUNNER.should contain(%(cat > "$f"))
+  it "runs nothing when the command arrived without its last line" do
+    in_temp_directory do |directory|
+      payload = Util::SSH.remote_payload("echo step 1\necho step 2")
+      result = run_remote_runner(payload.lines(chomp: false)[0..-2].join, directory)
+
+      result[:status].exit_code.should eq(1)
+      result[:output].should_not contain("step 1")
+      result[:output].should contain("did not arrive whole")
+      Dir.children("#{directory}/tmp").should be_empty
+    end
+  end
+
+  it "runs nothing when the command could not be written whole" do
+    in_temp_directory do |directory|
+      # A cat that stops part way, as on a full disk.
+      Dir.mkdir("#{directory}/bin")
+      write_executable("#{directory}/bin/cat", "head -c 12\necho 'No space left on device' >&2\nexit 1\n")
+      result = run_remote_runner(Util::SSH.remote_payload("echo step 1\necho step 2"), directory, "#{directory}/bin:#{ENV["PATH"]}")
+
+      result[:status].exit_code.should eq(1)
+      result[:output].should_not contain("step 1")
+      Dir.children("#{directory}/tmp").should be_empty
+    end
+  end
+end
+
+describe Util::SSH do
+  it "sends the command on stdin and keeps it off the ssh command line" do
+    in_temp_directory do |directory|
+      Dir.mkdir("#{directory}/bin")
+      Dir.mkdir("#{directory}/tmp")
+      # An ssh that records its arguments and stdin, then runs its last argument as the remote
+      # login shell would.
+      write_executable("#{directory}/bin/ssh", <<-BASH)
+        printf '%s\\n' "$@" > "#{directory}/ssh-args"
+        tee "#{directory}/ssh-stdin" | TMPDIR="#{directory}/tmp" SHELL=/bin/sh sh -c "${@: -1}"
+        BASH
+      previous_path = ENV["PATH"]
+      ENV["PATH"] = "#{directory}/bin:#{previous_path}"
+      begin
+        output = Util::SSH.new("/nonexistent/test-key").run(RoutingSpec.master, 22, "echo ran-with-secret-k3s-token", false, capture_output: true)
+      ensure
+        ENV["PATH"] = previous_path
+      end
+
+      output.should eq("ran-with-secret-k3s-token")
+      File.read("#{directory}/ssh-args").should_not contain("secret-k3s-token")
+      File.read("#{directory}/ssh-args").lines.last.should eq(Util::SSH::REMOTE_RUNNER)
+      File.read("#{directory}/ssh-stdin").should eq(Util::SSH.remote_payload("echo ran-with-secret-k3s-token"))
+    end
+  end
+end
+
+describe "the local firewall's saved state" do
+  it "saves its own ipsets and its filter rules, and nothing of the metadata guard or of k3s" do
+    in_temp_directory do |directory|
+      rendered = ""
+      RoutingSpec.with_loader(public_yaml) { |loader| rendered = Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings) }
+      rendered = rendered.gsub("/etc/iptables/", "#{directory}/")
+      stubs = <<-BASH
+        ipset() {
+          echo "ipset $*" >> "#{directory}/calls"
+          if [ "$1" = "save" ]; then
+            if [ -n "${2:-}" ]; then echo "create $2 hash:net family inet"; else echo "create KUBE-SRC-POLICY hash:ip"; fi
+          fi
+        }
+        iptables() { :; }
+        iptables-save() {
+          echo "iptables-save $*" >> "#{directory}/calls"
+          if [ "$*" != "-t filter" ]; then
+            printf '*raw\\n:HETZNER-K3S-METADATA - [0:0]\\n-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP\\nCOMMIT\\n'
+          fi
+          printf '*filter\\n:INPUT DROP [0:0]\\n-A INPUT -m set --match-set nodes src -j ACCEPT\\n-A OUTPUT -d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT --reject-with icmp-port-unreachable\\n-A FORWARD -j KUBE-FORWARD\\nCOMMIT\\n'
+        }
+        BASH
+
+      output = run_bash(stubs + "\n" + without_main(rendered, "save_ipsets && save_iptables && restore_ipsets"), directory)
+      output[:status].success?.should be_true
+
+      File.read_lines("#{directory}/ipsets.v4").should eq([
+        "create nodes hash:net family inet",
+        "create allowed_networks_ssh hash:net family inet",
+        "create allowed_networks_k8s_api hash:net family inet",
+        "create external_nodes hash:net family inet",
+      ])
+      rules = File.read("#{directory}/rules.v4")
+      rules.should contain("-A INPUT -m set --match-set nodes src -j ACCEPT")
+      rules.should_not contain("HETZNER-K3S-METADATA")
+      rules.should_not contain("169.254.169.254")
+      rules.should_not contain("KUBE-")
+      File.read("#{directory}/calls").should contain("ipset restore -exist -f #{directory}/ipsets.v4")
+    end
+  end
+end
+
+describe Kubernetes::Software::Hetzner::CloudControllerManager do
+  around_each { |example| with_clean_secrets { example.run } }
+
+  manifest = <<-YAML
+    containers:
+      - name: hcloud-cloud-controller-manager
+        args:
+          - "--cluster-cidr=10.244.0.0/16"
+        env:
+          - name: HCLOUD_TOKEN
+            valueFrom:
+              secretKeyRef:
+                key: token
+                name: hcloud
+          - name: HCLOUD_NETWORK
+            valueFrom:
+              secretKeyRef:
+                key: network
+                name: hcloud
+          - name: HCLOUD_NETWORK_ROUTES_ENABLED
+            value: "true"
+    YAML
+
+  env_for = ->(yaml : String) do
+    names = {} of String => String?
+    RoutingSpec.with_loader(yaml) do |loader|
+      patched = Kubernetes::Software::Hetzner::CloudControllerManager.new(loader, loader.settings).patch_manifest(manifest)
+      YAML.parse(patched)["containers"][0]["env"].as_a.each { |item| names[item["name"].as_s] = item["value"]?.try(&.as_s) }
+    end
+    names
+  end
+
+  it "skips the CCM's metadata check on a private network while pods are kept off the metadata service" do
+    env = env_for.call(RoutingSpec.config(true))
+
+    env["HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK"]?.should eq("true")
+    env.keys.index("HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK").should eq(env.keys.index("HCLOUD_NETWORK").not_nil! + 1)
+  end
+
+  it "leaves the check on when the metadata service is not restricted" do
+    env_for.call(RoutingSpec.config(true).sub("networking:\n", "networking:\n  restrict_metadata_service: false\n")).has_key?("HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK").should be_false
+  end
+end
+
+describe "the notice for a cluster with its own CNI" do
+  around_each { |example| with_clean_secrets { example.run } }
+
+  notice_for = ->(yaml : String) do
+    notice = nil.as(String?)
+    RoutingSpec.with_loader(yaml) { |loader| notice = loader.settings.metadata_service_notice }
+    notice
+  end
+
+  it "says that pods can still reach the metadata service" do
+    notice_for.call(public_yaml.sub(%(enabled: true\n    mode: cilium), %(enabled: false\n    mode: cilium))).not_nil!.should contain("block 169.254.169.254/32 for pods")
+  end
+
+  it "says nothing with Flannel or Cilium, or when the restriction is off" do
+    notice_for.call(public_yaml(cni: "flannel")).should be_nil
+    notice_for.call(public_yaml).should be_nil
+    notice_for.call(public_yaml(extra_networking: "  restrict_metadata_service: false\n").sub(%(enabled: true\n    mode: cilium), %(enabled: false\n    mode: cilium))).should be_nil
+  end
+end
+
+describe Configuration::Validators::Networking do
+  around_each { |example| with_clean_secrets { example.run } }
+
+  it "checks the Cilium version the metadata service policy needs" do
+    yaml = RoutingSpec.config(cni: "cilium").sub("encryption: false\n", "encryption: false\n    cilium:\n      chart_version: v1.15.9\n")
+    errors = [] of String
+    RoutingSpec.with_loader(yaml) do |loader|
+      settings = loader.settings
+      Configuration::Validators::Networking.new(errors, settings.networking, settings, Hetzner::Client.new(""),
+        settings.networking.private_network, skip_current_ip_validation: true).validate
+    end
+
+    errors.join("\n").should contain("networking.restrict_metadata_service needs Cilium 1.16 or newer")
+  end
+end
+
+module NodeSecretsSpec
+  class_getter events = [] of String
+
+  class Reader < Kubernetes::LocalFirewall::NodeIpsReader
+    def apply_manifest_from_yaml(yaml : String, error_message = "Failed to apply manifest") : Util::Shell::CommandResult
+      NodeSecretsSpec.events << "apply #{YAML.parse_all(yaml).map { |doc| "#{doc["kind"]}/#{doc["metadata"]["name"]}" }.join(",")}"
+      Util::Shell::CommandResult.new("", 0)
+    end
+
+    def wait_for_list(timeout : Time::Span = 3.minutes) : Nil
+      NodeSecretsSpec.events << "wait for the list"
+    end
+  end
+
+  class Firewall < Kubernetes::LocalFirewall::Setup
+    def deploy(instance : Hetzner::Instance, masters : Array(Hetzner::Instance), load_balancer : Hetzner::LoadBalancer? = nil, master : Bool = false) : Nil
+      NodeSecretsSpec.events << "deploy #{instance.name} master=#{master}"
+    end
+
+    def deploy_to_all_nodes(first_master : Hetzner::Instance, masters : Array(Hetzner::Instance)) : Nil
+      NodeSecretsSpec.events << "deploy to all nodes"
+    end
+  end
+
+  class Software < Kubernetes::Software::Installer
+    def install_all(first_master, masters, ssh, autoscaling_worker_node_pools)
+      NodeSecretsSpec.events << "install the addons"
+    end
+  end
+
+  class Installer < Kubernetes::Installer
+    def set_up(masters : Array(Hetzner::Instance))
+      @masters = masters
+      @first_master_instance = masters.first
+      set_up_firewall_and_software
+    end
+
+    private def node_ips_reader : Kubernetes::LocalFirewall::NodeIpsReader
+      Reader.new(configuration, settings)
+    end
+
+    private def local_firewall_setup : Kubernetes::LocalFirewall::Setup
+      Firewall.new(settings, ssh)
+    end
+
+    private def software_installer : Kubernetes::Software::Installer
+      Software.new(configuration, settings)
+    end
+  end
+
+  # Every step of install_all, by name, in the order it runs.
+  class Steps < Kubernetes::Software::Installer
+    private def install_cni_if_needed
+      NodeSecretsSpec.events << "cni"
+    end
+
+    private def install_metadata_service_policy
+      NodeSecretsSpec.events << "metadata service policy"
+    end
+
+    private def create_hetzner_secret
+      NodeSecretsSpec.events << "hcloud secret"
+    end
+
+    private def install_hetzner_cloud_controller_manager_if_enabled
+      NodeSecretsSpec.events << "ccm"
+    end
+
+    private def configure_coredns
+      NodeSecretsSpec.events << "coredns"
+    end
+
+    private def configure_local_path_storage_class
+    end
+
+    private def install_hetzner_csi_driver_if_enabled
+    end
+
+    private def install_system_upgrade_controller_if_enabled
+    end
+
+    private def install_gvisor_if_enabled
+    end
+
+    private def install_cluster_autoscaler_if_enabled(first_master, masters, ssh, autoscaling_worker_node_pools)
+    end
+  end
+
+  class Policy < Kubernetes::Software::MetadataServicePolicy
+    def apply_manifest_from_yaml(yaml : String, error_message = "Failed to apply manifest") : Util::Shell::CommandResult
+      NodeSecretsSpec.events << yaml
+      Util::Shell::CommandResult.new("", 0)
+    end
+  end
+
+  class Generator < Kubernetes::Script::MasterGenerator
+    def generate_script(master, masters, first_master, load_balancer, kubeconfig_manager)
+      ""
+    end
+  end
+
+  class ControlPlane < Kubernetes::ControlPlane::Setup
+    def initialize(configuration, settings, ssh, master_generator, kubeconfig_manager)
+      super
+      @local_firewall_setup = Firewall.new(settings, ssh)
+    end
+
+    def wait_for_cloud_init(instance : Hetzner::Instance)
+    end
+
+    def deploy_to_instance(instance : Hetzner::Instance, script : String) : String
+      "No change detected"
+    end
+
+    private def validate_first_master_setup!(masters : Array(Hetzner::Instance), first_master : Hetzner::Instance, load_balancer)
+    end
+
+    private def identify_first_master(masters : Array(Hetzner::Instance)) : Hetzner::Instance
+      masters.first
+    end
+  end
+
+  def self.masters
+    (1..3).map { |index| Hetzner::Instance.new(index, "running", "routing-test-master#{index}", "10.20.0.#{index}", "192.0.2.#{index}") }
+  end
+end
+
+describe "the order of a create" do
+  around_each { |example| with_clean_secrets { NodeSecretsSpec.events.clear; example.run } }
+
+  it "lets the nodes read the list before they get the firewall, and waits for the list after the addons" do
+    RoutingSpec.with_loader(public_yaml) do |loader|
+      ssh = RoutingSpec::RecordingSSH.new("/nonexistent/test-key")
+      NodeSecretsSpec::Installer.new(loader, nil, ssh, [] of Configuration::Models::WorkerNodePool).set_up(NodeSecretsSpec.masters)
+    end
+
+    NodeSecretsSpec.events.should eq([
+      "apply Role/hetzner-k3s:node-ips-reader,RoleBinding/hetzner-k3s:node-ips-reader",
+      "deploy to all nodes",
+      "install the addons",
+      "wait for the list",
+    ])
+  end
+
+  it "applies the metadata service policy right after the CNI, before any other addon" do
+    RoutingSpec.with_loader(public_yaml) do |loader|
+      ssh = RoutingSpec::RecordingSSH.new("/nonexistent/test-key")
+      NodeSecretsSpec::Steps.new(loader, loader.settings).install_all(nil, [] of Hetzner::Instance, ssh, [] of Configuration::Models::WorkerNodePool)
+    end
+
+    NodeSecretsSpec.events.should eq(["cni", "metadata service policy", "hcloud secret", "ccm", "coredns"])
+  end
+
+  it "applies the policy manifest with Cilium" do
+    RoutingSpec.with_loader(public_yaml) { |loader| NodeSecretsSpec::Policy.new(loader, loader.settings).install }
+
+    NodeSecretsSpec.events.should eq([Kubernetes::Software::MetadataServicePolicy.manifest])
+  end
+
+  it "deploys the firewall to every master as a master, with the publisher" do
+    RoutingSpec.with_loader(public_yaml) do |loader|
+      ssh = RoutingSpec::RecordingSSH.new("/nonexistent/test-key")
+      kubeconfig_manager = Kubernetes::KubeconfigManager.new(loader, loader.settings, ssh)
+      control_plane = NodeSecretsSpec::ControlPlane.new(loader, loader.settings, ssh, NodeSecretsSpec::Generator.new(loader, loader.settings), kubeconfig_manager)
+      queue = Channel(Hetzner::Instance).new(3)
+      NodeSecretsSpec.masters.each { |master| queue.send(master) }
+
+      control_plane.set_up_control_plane(queue, 3, nil)
+    end
+
+    NodeSecretsSpec.events.sort.should eq((1..3).map { |index| "deploy routing-test-master#{index} master=true" })
   end
 end

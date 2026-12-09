@@ -58,6 +58,16 @@ class Configuration::Main
     notices
   end
 
+  # With a CNI the user installs, hetzner-k3s has no way to keep pods away from the metadata service:
+  # the guard filters pod traffic for Flannel and the policies are for Cilium. Only the host part is
+  # in place, which the default of restrict_metadata_service: true does not make obvious.
+  def metadata_service_notice : String?
+    return nil unless networking.restrict_metadata_service
+    return nil if networking.cni.enabled?
+
+    "networking.cni.enabled is false, so pods can still reach the Hetzner metadata service (169.254.169.254), which serves each node's cloud-init user data. hetzner-k3s blocks it only for non-root processes on the nodes: block 169.254.169.254/32 for pods with your CNI's network policies"
+  end
+
   # One line for each key read from `.env` that a higher source shadows, naming the source in use.
   # The loader prints "Read X from .env" first, and without this a token exported for another
   # project, or a placeholder in the file, would win while that line suggests `.env` is in use.

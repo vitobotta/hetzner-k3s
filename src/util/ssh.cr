@@ -23,7 +23,19 @@ class Util::SSH
   # The install scripts carry the k3s token, so they must not sit on a command line: locally in the
   # ssh arguments, and on the node in `sh -c '<script>'`, both readable in `ps` by any user. The
   # command's stdin is at end of file, as it was before.
-  REMOTE_RUNNER = %(f=$(mktemp) || exit 1; trap 'rm -f "$f"; exit 1' HUP INT TERM; cat > "$f"; "${SHELL:-/bin/sh}" "$f" < /dev/null; s=$?; rm -f "$f"; exit $s)
+  #
+  # The file runs only when it arrived whole: `cat` must succeed (a full disk stops it part way) and
+  # the last line must be END_MARKER (a connection that drops mid-upload looks like a normal end of
+  # input to `cat`). A short script would otherwise run its first half and report success.
+  END_MARKER    = "# hetzner-k3s: end of command"
+  REMOTE_RUNNER = %(f=$(mktemp) || exit 1; trap 'rm -f "$f"; exit 1' HUP INT TERM; ) +
+                  %(if ! cat > "$f" || [ "$(tail -n 1 "$f")" != "#{END_MARKER}" ]; then echo "hetzner-k3s: the command did not arrive whole, not running it" >&2; rm -f "$f"; exit 1; fi; ) +
+                  %("${SHELL:-/bin/sh}" "$f" < /dev/null; s=$?; rm -f "$f"; exit $s)
+
+  # What goes to the remote side on stdin.
+  def self.remote_payload(command : String) : String
+    "#{command}\n#{END_MARKER}\n"
+  end
 
   # How long the parsed `tailscale status` output is reused. Every SSH command
   # resolves the host, so without this the CLI would run dozens to hundreds of
@@ -156,7 +168,7 @@ class Util::SSH
     # Run the SSH command
     status = Process.run("ssh",
       args: ssh_args,
-      input: IO::Memory.new(command),
+      input: IO::Memory.new(Util::SSH.remote_payload(command)),
       output: output_streams[:out],
       error: output_streams[:err]
     )

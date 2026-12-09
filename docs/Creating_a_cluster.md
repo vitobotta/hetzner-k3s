@@ -314,7 +314,8 @@ hetzner-k3s therefore keeps pods away from the metadata service by default (`net
 
 - With Cilium, two `CiliumClusterwideNetworkPolicy` objects deny egress to `169.254.169.254/32` and nothing else. `enableDefaultDeny` is off in them, so every other connection of the selected pods is unaffected. Pods in `kube-system` labelled `app.kubernetes.io/name: hcloud-csi` are exempt, because the Hetzner CSI driver reads the server ID from the metadata service at start. The policies need Cilium 1.16 or newer, and `create` stops on an older `chart_version`.
 - With Flannel, a small service on each node (`hetzner-k3s-metadata-guard`) drops traffic from the pod network to that address, except from the hcloud-csi pods scheduled on the same node.
-- On every node, processes that do not run as root are rejected too. That covers pods on the host network that run as a non-root user, and local users of the node.
+- With a CNI you install yourself (`networking.cni.enabled: false`) hetzner-k3s cannot do either, and pods keep their access: block `169.254.169.254/32` for them with that CNI's network policies. `create` prints a line saying so.
+- On every node, processes that do not run as root are rejected too. That covers pods on the host network that run as a non-root user, and local users of the node. The one such pod hetzner-k3s installs that used the metadata service is the cloud controller manager on a cluster with a private network, which asked whether its server is attached to the network: hetzner-k3s turns that check off with `HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK`. Set the same variable on a cloud controller manager you install yourself.
 
 Root on the node, cloud-init and k3s keep their access. A pod of yours that reads the metadata service (for its server ID or location) stops getting answers: read the same information from its Node object (`.spec.providerID`, `topology.kubernetes.io/zone`, `node.kubernetes.io/instance-type`), or turn the restriction off:
 

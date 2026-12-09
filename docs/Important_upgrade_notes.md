@@ -16,9 +16,10 @@ What changes:
 What the next `create` does to a running cluster with the local firewall:
 
 1. On each master it writes the new firewall script and the list of masters, removes `/etc/hetzner-k3s/hetzner-ips-token`, and starts the publisher. The firewall service restarts once, as on every `create`, and keeps the node addresses it already has until it can read the published list, so no node loses access in between.
-2. It lets the nodes read the ConfigMap, then waits up to three minutes for the first list.
-3. Every other node gets the same firewall files, autoscaled nodes included, through the step that already reaches them on every `create`.
-4. The autoscaler restarts once, because its configuration changed.
+2. It lets the nodes read the ConfigMap.
+3. Every other node gets the same firewall files, autoscaled nodes included, through the step that already reaches them on every `create`, and keeps its addresses in the same way.
+4. It installs the addons. The autoscaler restarts once, because its configuration changed.
+5. It waits up to three minutes for the first list, and goes on with a message naming the publisher's journal if none appears.
 
 The metadata guard (the node service that does the Flannel part, and the non-root rule on every CNI) comes with the install scripts on every cluster: the masters and cloud workers get it on the next `create`, autoscaled nodes as they are replaced or with `synchronise_autoscaled_nodes: true`, and external nodes that are already initialized do not get it. With Cilium the policies apply to every pod at once.
 
@@ -27,8 +28,9 @@ Before upgrading:
 - List the servers in the project that are not part of the cluster but must reach its nodes (a database or a bastion host outside the cluster, another cluster) and add their addresses to `additional_trusted_networks`.
 - With Cilium, check that `networking.cni.cilium.chart_version` is 1.16 or newer.
 - Check whether any of your workloads reads the metadata service.
+- On a cluster with a private network, check where the cloud controller manager comes from. It asks the metadata service at start whether its server is attached to the network, runs on the host network as a non-root user, and exits when the request is rejected. hetzner-k3s sets `HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK: "true"` on the one it installs, which skips that check and nothing else. A cloud controller manager you install yourself (`addons.cloud_controller_manager.enabled: false`, the Helm chart) needs the same variable before the next `create`, or `restrict_metadata_service: false`.
 
-After upgrading, replace the token. A server keeps its user data, and so the token, for as long as it exists, and no release can remove it from there. In the Hetzner Console create a new read-write token, set it as `hetzner_token` (or `HCLOUD_TOKEN`), and run `create` again, so the `hcloud` Secret and the components that use it switch to the new token. Then delete the old token, and any read-only token made for `hetzner_ips_token`. Retire the IP query server once no cluster uses it. Treat the old token as possibly copied: it was in the `cluster-autoscaler-config` ConfigMap, and therefore in every etcd snapshot taken until now, S3 uploads included, and in the requests the IP query server received.
+After upgrading, replace the token. A server keeps its user data, and so the token, for as long as it exists, and no release can remove it from there. In the Hetzner Console create a new read-write token, set it as `hetzner_token` (or `HCLOUD_TOKEN`), and run `create` again, so the `hcloud` Secret and the components that use it switch to the new token. Then delete the old token, and any read-only token made for `hetzner_ips_token`. Retire the IP query server once no cluster uses it. Until then, deploy the updated `ip-query-server/Caddyfile`, which keeps the token out of Caddy's access log and out of its error log, then delete the access log and the container logs (`docker logs` keeps Caddy's error output), because both hold every token the nodes have sent so far. Treat the old token as possibly copied: it was in the `cluster-autoscaler-config` ConfigMap, and therefore in every etcd snapshot taken until now, S3 uploads included, and in the requests the IP query server received.
 
 ## The Local Firewall Token Can Come from HETZNER_IPS_TOKEN - Wednesday, December 9, 2026
 

@@ -86,6 +86,10 @@ class Configuration::Loader
       @output.puts "[Configuration] #{notice}"
     end
 
+    if notice = settings.metadata_service_notice
+      @output.puts "[Configuration] #{notice}"
+    end
+
     settings.dot_env_notices.each do |notice|
       @output.puts "[Configuration] #{notice}"
     end

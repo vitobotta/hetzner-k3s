@@ -25,6 +25,7 @@ readonly FILTER_POD_TRAFFIC="{{ filter_pod_traffic }}"
 readonly POD_CHAIN="HETZNER-K3S-METADATA"
 readonly K3S_BIN="/usr/local/bin/k3s"
 readonly KUBELET_KUBECONFIG="/var/lib/rancher/k3s/agent/kubelet.kubeconfig"
+readonly KUBELET_CLIENT_CERT="/var/lib/rancher/k3s/agent/client-kubelet.crt"
 readonly CSI_SELECTOR="app.kubernetes.io/name=hcloud-csi"
 readonly INTERVAL=5
 
@@ -59,63 +60,92 @@ ensure_host_rule() {
     ipt -I OUTPUT 1 $rule
 }
 
-ensure_pod_chain() {
-    ipt -t raw -N "$POD_CHAIN" 2>/dev/null || true
-
+# The jump is added after the chain is filled, so it never leads to an empty chain.
+ensure_pod_jump() {
     ipt -t raw -C PREROUTING -d "$METADATA_IP" -j "$POD_CHAIN" 2>/dev/null && return 0
     ipt -t raw -I PREROUTING 1 -d "$METADATA_IP" -j "$POD_CHAIN"
 }
 
-# The chain is rebuilt only when the allowed addresses change, so it is not flushed every few
-# seconds. The final rule drops everything else from the pod network.
-fill_pod_chain() {
-    local allowed=$1 address
-
-    ipt -t raw -F "$POD_CHAIN"
-    while IFS= read -r address; do
-        [ -n "$address" ] || continue
-        ipt -t raw -A "$POD_CHAIN" -s "$address/32" -j RETURN
-    done <<<"$allowed"
-    ipt -t raw -A "$POD_CHAIN" -s "$CLUSTER_CIDR" -j DROP
+# One DROP per IPv4 network of the pod CIDR. A dual-stack cluster_cidr is two networks separated by
+# a comma, which iptables does not take as one source, and the metadata service is IPv4 only.
+pod_drops() {
+    local cidr
+    while IFS= read -r cidr; do
+        case "$cidr" in
+            "" | *:*) continue ;;
+        esac
+        echo "-A $POD_CHAIN -s $cidr -j DROP"
+    done <<<"${CLUSTER_CIDR//,/$'\n'}"
 }
 
-node_name() {
-    if [ -z "$NODE_NAME" ]; then
-        NODE_NAME=$("$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout=10s \
-            auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null | sed 's/^system:node://')
+# The chain as it should be: a RETURN for each allowed address, then the DROPs.
+expected_pod_chain() {
+    local allowed=$1 address
+    while IFS= read -r address; do
+        [ -n "$address" ] || continue
+        echo "-A $POD_CHAIN -s $address/32 -j RETURN"
+    done <<<"$allowed"
+    pod_drops
+}
+
+# Compared with the live chain, not with a copy kept in memory: anything else that rewrites the
+# raw table (an iptables restore, a flush) is noticed on the next pass.
+pod_chain_current() {
+    [ "$(ipt -t raw -S "$POD_CHAIN" 2>/dev/null | grep '^-A')" = "$(expected_pod_chain "$1")" ]
+}
+
+# One transaction: with --noflush the ":chain" line creates or empties this chain only, and the new
+# entries replace the old ones at once, so there is no moment without the DROP.
+fill_pod_chain() {
+    {
+        echo "*raw"
+        echo ":$POD_CHAIN - [0:0]"
+        expected_pod_chain "$1"
+        echo "COMMIT"
+    } | iptables-restore -w --noflush
+}
+
+# Sets NODE_NAME once. Called directly, not in $(...): a command substitution runs in a subshell
+# and the value would be asked for again on every pass. `kubectl auth whoami` needs Kubernetes
+# 1.28, so the kubelet's client certificate is the fallback.
+resolve_node_name() {
+    [ -z "$NODE_NAME" ] || return 0
+    NODE_NAME=$("$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout=10s \
+        auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null)
+    if [ -z "$NODE_NAME" ] && command -v openssl >/dev/null 2>&1; then
+        NODE_NAME=$(openssl x509 -noout -subject -nameopt multiline \
+            -in "$KUBELET_CLIENT_CERT" 2>/dev/null | awk -F' = ' '/commonName/ {print $2}')
     fi
-    echo "$NODE_NAME"
+    NODE_NAME=${NODE_NAME#system:node:}
+    [ -n "$NODE_NAME" ]
 }
 
 # The pod addresses of the hcloud-csi pods scheduled to this node, read with the kubelet's own
 # credential, which may only list the pods bound to this node. Fails when they cannot be read.
 csi_pod_ips() {
-    local node
-    [ -x "$K3S_BIN" ] && [ -r "$KUBELET_KUBECONFIG" ] || return 1
-    node=$(node_name)
-    [ -n "$node" ] || return 1
+    [ -n "$NODE_NAME" ] || return 1
 
     "$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout=10s \
-        -n kube-system get pods --field-selector "spec.nodeName=$node" -l "$CSI_SELECTOR" \
+        -n kube-system get pods --field-selector "spec.nodeName=$NODE_NAME" -l "$CSI_SELECTOR" \
         -o jsonpath='{range .items[*]}{.status.podIP}{"\n"}{end}' 2>/dev/null |
         grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u
     return "${PIPESTATUS[0]}"
 }
 
 update_pod_rules() {
-    ensure_pod_chain
-
     local allowed
-    if allowed=$(csi_pod_ips); then
-        if [ "$allowed" != "$ALLOWED_POD_IPS" ] || ! ipt -t raw -C "$POD_CHAIN" -s "$CLUSTER_CIDR" -j DROP 2>/dev/null; then
-            fill_pod_chain "$allowed"
-            ALLOWED_POD_IPS=$allowed
+    if [ -x "$K3S_BIN" ] && [ -r "$KUBELET_KUBECONFIG" ] && resolve_node_name && allowed=$(csi_pod_ips); then
+        if ! pod_chain_current "$allowed"; then
+            fill_pod_chain "$allowed" || return 1
             log "Metadata service: pod traffic blocked, allowed for $(echo "$allowed" | grep -c .) hcloud-csi pod(s)"
         fi
-    elif ! ipt -t raw -C "$POD_CHAIN" -s "$CLUSTER_CIDR" -j DROP 2>/dev/null; then
+        ALLOWED_POD_IPS=$allowed
+    elif ! pod_chain_current "$ALLOWED_POD_IPS"; then
         # Not readable yet (k3s starting): block now and let the CSI pods in once they can be listed.
-        fill_pod_chain "$ALLOWED_POD_IPS"
+        fill_pod_chain "$ALLOWED_POD_IPS" || return 1
     fi
+
+    ensure_pod_jump
 }
 
 remove_rules() {
@@ -129,7 +159,7 @@ remove_rules() {
 }
 
 run() {
-    if ! command -v iptables >/dev/null 2>&1; then
+    if ! command -v iptables >/dev/null 2>&1 || ! command -v iptables-restore >/dev/null 2>&1; then
         log "iptables is not installed, the metadata service cannot be restricted on this node"
         exit 0
     fi

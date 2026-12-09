@@ -118,9 +118,16 @@ disable_ufw() {
 # IPSet Management
 # =============================================================================
 
+# By name: `ipset list -n | grep -q` reports a set as missing when grep exits at the first match
+# while ipset is still writing, which happens on hosts with many sets (the network policy
+# controller of k3s keeps several per NetworkPolicy) and fails the pipeline under pipefail.
+ipset_exists() {
+    ipset list -n "$1" >/dev/null 2>&1
+}
+
 create_ipset_if_missing() {
     local name=$1
-    if ! ipset list -n 2>/dev/null | grep -q "^${name}$"; then
+    if ! ipset_exists "$name"; then
         ipset create "$name" "$IPSET_TYPE" hashsize 4096
         log "Created ipset: $name"
     fi
@@ -132,7 +139,7 @@ update_ipset() {
     local temp_name="${name}_temp"
 
     local current=""
-    if ipset list -n 2>/dev/null | grep -q "^${name}$"; then
+    if ipset_exists "$name"; then
         current=$(ipset list "$name" 2>/dev/null | sed -n '/^Members:/,$p' | tail -n +2 | normalise_networks || echo "")
     fi
 
@@ -158,7 +165,7 @@ update_ipset() {
     done <<< "$new"
 
     # Swap or rename
-    if ipset list -n 2>/dev/null | grep -q "^${name}$"; then
+    if ipset_exists "$name"; then
         ipset swap "$temp_name" "$name"
         ipset destroy "$temp_name" 2>/dev/null || true
     else
@@ -168,9 +175,14 @@ update_ipset() {
     log "Updated ipset '$name': $count entries"
 }
 
+# Only the sets this script owns. A full save would also hold the sets of the network policy
+# controller, and restoring those with -exist would merge stale pod addresses back into them.
 save_ipsets() {
     mkdir -p "$(dirname "$IPSET_RULES_FILE")"
-    ipset save > "$IPSET_RULES_FILE"
+    local name
+    for name in "$IPSET_NODES" "$IPSET_SSH" "$IPSET_API" "$IPSET_EXTERNAL_NODES"; do
+        ipset save "$name" 2>/dev/null
+    done > "$IPSET_RULES_FILE"
 }
 
 restore_ipsets() {
@@ -223,7 +235,10 @@ setup_iptables() {
 save_iptables() {
     mkdir -p "$(dirname "$IPTABLES_RULES_FILE")"
     iptables -P INPUT DROP 2>/dev/null || true
-    iptables-save | grep -v -E 'KUBE-|FLANNEL-|CNI-' > "$IPTABLES_RULES_FILE"
+    # The filter table only, which is all this script writes to, and without the metadata guard's
+    # OUTPUT entry: the guard owns its rules, and a restored copy would bring back stale pod
+    # addresses, or rules the guard was told to remove.
+    iptables-save -t filter | grep -v -E 'KUBE-|FLANNEL-|CNI-|-d 169\.254\.169\.254/32 -m owner' > "$IPTABLES_RULES_FILE"
 }
 
 restore_iptables() {
@@ -271,7 +286,7 @@ read_static_node_ips() {
 
 current_ipset_members() {
     local name=$1
-    if ipset list -n 2>/dev/null | grep -q "^${name}$"; then
+    if ipset_exists "$name"; then
         ipset list "$name" 2>/dev/null | sed -n '/^Members:/,$p' | tail -n +2 | normalise_networks || true
     fi
 }
