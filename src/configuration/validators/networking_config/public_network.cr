@@ -1,3 +1,4 @@
+require "ipaddress"
 require "../../models/networking_config/public_network"
 require "../../main"
 
@@ -10,30 +11,24 @@ class Configuration::Validators::NetworkingConfig::PublicNetwork
   end
 
   def validate
-    validate_hetzner_ips_query_server_url
     validate_address_families
-    validate_ips_token
+    validate_additional_trusted_networks
   end
 
-  # A blank key falls through to HETZNER_IPS_TOKEN and `.env`, so it is only an error when no source
-  # supplies a value: the nodes would otherwise get the read-write token without a word.
-  private def validate_ips_token
-    raw = public_network.hetzner_ips_token_from_config
-    return if raw.nil?
-    return unless raw.strip.empty?
-    return if public_network.hetzner_ips_token
-
-    errors << "networking.public_network.hetzner_ips_token is set but empty and HETZNER_IPS_TOKEN has no value. Remove the key to fall back to hetzner_token."
-  end
-
-  private def validate_hetzner_ips_query_server_url
-    return unless settings.networking.local_firewall_in_effect?
-
-    # Blank is as good as missing: the firewall script would ask "/ips" of no host at all. No
-    # scheme is asked for, because the script hands the value to curl, which takes a bare host.
-    return unless public_network.hetzner_ips_query_server_url.to_s.strip.empty?
-
-    errors << "networking.public_network.hetzner_ips_query_server_url must be set when the private network is disabled and the local firewall is used"
+  # Each one opens every port of every node, so a typo must not slip through as a broader network.
+  private def validate_additional_trusted_networks
+    public_network.additional_trusted_networks.each do |cidr|
+      begin
+        address = IPAddress.new(cidr)
+        unless address.ipv4?
+          errors << "networking.public_network.additional_trusted_networks: #{cidr} is not an IPv4 address or network (the local firewall only filters IPv4)"
+          next
+        end
+        errors << "networking.public_network.additional_trusted_networks: #{cidr} would trust the whole internet" if address.prefix.to_i == 0
+      rescue ArgumentError
+        errors << "networking.public_network.additional_trusted_networks: #{cidr} is not a valid IPv4 address or network in CIDR notation"
+      end
+    end
   end
 
   # Without a public address only the private one is left, so it has to be the one to connect to.

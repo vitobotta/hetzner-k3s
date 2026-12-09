@@ -1,0 +1,14 @@
+[Unit]
+Description=hetzner-k3s node address publisher for the local firewall
+# firewall.service installs jq, which this script needs
+After=network-online.target k3s.service firewall.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hetzner-k3s-node-ips-publisher
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

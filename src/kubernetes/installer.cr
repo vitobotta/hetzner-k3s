@@ -7,6 +7,7 @@ require "../util/ssh"
 require "./cli_version_record"
 require "./control_plane/setup"
 require "./kubeconfig_manager"
+require "./local_firewall/node_ips_reader"
 require "./local_firewall/setup"
 require "./script/master_generator"
 require "./script/worker_generator"
@@ -69,9 +70,11 @@ class Kubernetes::Installer
     # The first point where the API server is known to answer, and before any addon is applied.
     Kubernetes::CliVersionRecord.new(@configuration).record_version
 
+    Kubernetes::LocalFirewall::NodeIpsReader.new(@configuration, settings).apply
     @local_firewall_setup.deploy_to_all_nodes(first_master, @masters)
 
     @software_installer.install_all(@first_master_instance, @masters, ssh, autoscaling_worker_node_pools)
+    Kubernetes::LocalFirewall::NodeIpsReader.new(@configuration, settings).wait_for_list
 
     @external_worker_setup.set_up_external_workers(@masters, first_master) if has_external_workers?
 

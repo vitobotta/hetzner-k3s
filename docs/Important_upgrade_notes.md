@@ -1,5 +1,35 @@
 # Important Upgrade Notes
 
+## No Hetzner Token on the Nodes, and Pods Kept Away from the Metadata Service - Wednesday, December 9, 2026
+
+This release fixes a security problem on clusters that use the local firewall (`private_network.enabled: false` with `use_local_firewall: true`). Up to v2.24.0 hetzner-k3s wrote a Hetzner API token to every node of such a cluster, so the firewall could ask the IP query server for the node addresses: `hetzner_ips_token` if set, otherwise the main read-write `hetzner_token`. The token sat in the cloud-init user data of each server, and any pod could read that user data from the Hetzner metadata service at `169.254.169.254` without a credential. A read-write token gives control of every server, volume and snapshot in the project. Clusters with a private network never had the token on their nodes, but on every cluster the same user data holds the k3s join token of autoscaled nodes and any private registry credentials.
+
+What changes:
+
+- The local firewall needs neither a token nor the IP query server. The masters publish the node addresses in the `kube-system/hetzner-k3s-node-ips` ConfigMap, using the `hcloud` Secret the cluster already has, and each node reads it with its own kubelet credential. See [Large Cluster Architecture](Recommendations.md#large-cluster-architecture).
+- The firewall trusts this cluster's servers, the load balancers in front of them and its nodes, and no longer every server in the Hetzner project. Add anything else that has to reach the nodes to `networking.public_network.additional_trusted_networks` before you run `create`.
+- Pods can no longer reach the metadata service, unless you set `networking.restrict_metadata_service: false`. See [The Hetzner metadata service](Creating_a_cluster.md#the-hetzner-metadata-service).
+- The autoscaler's node configuration, the cloud-init of new nodes, moves from the `cluster-autoscaler-config` ConfigMap to a Secret of the same name, because a ConfigMap is readable with the plain `view` role. The ConfigMap is deleted once the autoscaler runs with the Secret.
+- Commands sent over SSH, the install scripts with the k3s token among them, travel on stdin instead of the command line, where any user of either machine could read them with `ps`.
+- `hetzner_ips_query_server_url` and `hetzner_ips_token` are still accepted and ignored. `create` prints a line for each one that is set.
+
+What the next `create` does to a running cluster with the local firewall:
+
+1. On each master it writes the new firewall script and the list of masters, removes `/etc/hetzner-k3s/hetzner-ips-token`, and starts the publisher. The firewall service restarts once, as on every `create`, and keeps the node addresses it already has until it can read the published list, so no node loses access in between.
+2. It lets the nodes read the ConfigMap, then waits up to three minutes for the first list.
+3. Every other node gets the same firewall files, autoscaled nodes included, through the step that already reaches them on every `create`.
+4. The autoscaler restarts once, because its configuration changed.
+
+The metadata guard (the node service that does the Flannel part, and the non-root rule on every CNI) comes with the install scripts on every cluster: the masters and cloud workers get it on the next `create`, autoscaled nodes as they are replaced or with `synchronise_autoscaled_nodes: true`, and external nodes that are already initialized do not get it. With Cilium the policies apply to every pod at once.
+
+Before upgrading:
+
+- List the servers in the project that are not part of the cluster but must reach its nodes (a database or a bastion host outside the cluster, another cluster) and add their addresses to `additional_trusted_networks`.
+- With Cilium, check that `networking.cni.cilium.chart_version` is 1.16 or newer.
+- Check whether any of your workloads reads the metadata service.
+
+After upgrading, replace the token. A server keeps its user data, and so the token, for as long as it exists, and no release can remove it from there. In the Hetzner Console create a new read-write token, set it as `hetzner_token` (or `HCLOUD_TOKEN`), and run `create` again, so the `hcloud` Secret and the components that use it switch to the new token. Then delete the old token, and any read-only token made for `hetzner_ips_token`. Retire the IP query server once no cluster uses it. Treat the old token as possibly copied: it was in the `cluster-autoscaler-config` ConfigMap, and therefore in every etcd snapshot taken until now, S3 uploads included, and in the requests the IP query server received.
+
 ## The Local Firewall Token Can Come from HETZNER_IPS_TOKEN - Wednesday, December 9, 2026
 
 `networking.public_network.hetzner_ips_token`, the read-only token the local firewall uses to list the cluster's server addresses, now resolves like the other secrets: the value in the configuration file, then the `HETZNER_IPS_TOKEN` environment variable, then the `.env` file next to the configuration file. With none of them set, `hetzner_token` is still the fallback, so a configuration that sets the key, or leaves it out with no `HETZNER_IPS_TOKEN` exported and no such key in `.env`, writes the same token to the nodes as before.

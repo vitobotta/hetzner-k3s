@@ -13,6 +13,7 @@ require "../resources/pod/spec/toleration"
 require "../resources/pod/spec/container"
 require "../util"
 require "../script/worker_generator"
+require "../local_firewall/setup"
 
 class Kubernetes::Software::ClusterAutoscaler
   include Util
@@ -44,11 +45,15 @@ class Kubernetes::Software::ClusterAutoscaler
   HCLOUD_PUBLIC_IPV4_VAR         = "HCLOUD_PUBLIC_IPV4"
   HCLOUD_PUBLIC_IPV6_VAR         = "HCLOUD_PUBLIC_IPV6"
   CERT_CHECK_COMMAND             = "[ -f /etc/ssl/certs/ca-certificates.crt ] && echo 1 || echo 2"
-  CLUSTER_CONFIG_CONFIGMAP_NAME  = "cluster-autoscaler-config"
-  CLUSTER_CONFIG_VOLUME_NAME     = "cluster-config"
-  CLUSTER_CONFIG_MOUNT_PATH      = "/etc/cluster-autoscaler"
-  CLUSTER_CONFIG_FILE_NAME       = "config.json"
-  CLUSTER_CONFIG_CHECKSUM_KEY    = "hetzner-k3s/cluster-config-checksum"
+  # A Secret, not a ConfigMap: the node pools' cloud-init holds the k3s join token and any registry
+  # credentials, and ConfigMaps are readable with the plain `view` role. Versions before this one
+  # stored it in a ConfigMap with the same name, which `install` deletes once the new pod runs.
+  CLUSTER_CONFIG_SECRET_NAME  = "cluster-autoscaler-config"
+  LEGACY_CONFIGMAP_NAME       = "cluster-autoscaler-config"
+  CLUSTER_CONFIG_VOLUME_NAME  = "cluster-config"
+  CLUSTER_CONFIG_MOUNT_PATH   = "/etc/cluster-autoscaler"
+  CLUSTER_CONFIG_FILE_NAME    = "config.json"
+  CLUSTER_CONFIG_CHECKSUM_KEY = "hetzner-k3s/cluster-config-checksum"
 
   private getter configuration : Configuration::Loader
   private getter settings : Configuration::Main { configuration.settings }
@@ -71,8 +76,9 @@ class Kubernetes::Software::ClusterAutoscaler
   def install : Nil
     log_line "Installing Cluster Autoscaler...", log_prefix: default_log_prefix
 
-    apply_manifest_server_side(configmap_manifest, "Failed to create Cluster Autoscaler ConfigMap")
+    apply_manifest_server_side(secret_manifest, "Failed to create the Cluster Autoscaler config Secret")
     apply_manifest_server_side(manifest, "Failed to install Cluster Autoscaler")
+    remove_legacy_configmap
 
     log_line "...Cluster Autoscaler installed", log_prefix: default_log_prefix
   end
@@ -93,7 +99,8 @@ class Kubernetes::Software::ClusterAutoscaler
       settings.additional_pre_k3s_commands,
       settings.additional_post_k3s_commands,
       [worker_install_script],
-      grow_root_partition_automatically
+      grow_root_partition_automatically,
+      ::Kubernetes::LocalFirewall::Setup.static_node_ips(settings, masters, @load_balancer)
     )
   end
 
@@ -173,7 +180,7 @@ class Kubernetes::Software::ClusterAutoscaler
   end
 
   # The autoscaler reads its cluster config (the node pools' cloud-init) only at start, and a
-  # changed ConfigMap alone does not restart it: a checksum on the pod template rolls it whenever
+  # changed Secret alone does not restart it: a checksum on the pod template rolls it whenever
   # the config changes, so new nodes get the current cloud-init.
   private def add_cluster_config_checksum(deployment : YAML::Any) : Nil
     template = deployment["spec"]["template"].as_h
@@ -403,8 +410,8 @@ verbs: [#{DRA_VERBS.map { |verb| %("#{verb}") }.join(", ")}]
 
     config_volume = Kubernetes::Resources::Pod::Spec::Volume.new(
       name: CLUSTER_CONFIG_VOLUME_NAME,
-      configMap: Kubernetes::Resources::Pod::Spec::Volume::ConfigMap.new(
-        name: CLUSTER_CONFIG_CONFIGMAP_NAME
+      secret: Kubernetes::Resources::Pod::Spec::Volume::Secret.new(
+        secretName: CLUSTER_CONFIG_SECRET_NAME
       )
     )
     volumes << config_volume
@@ -441,18 +448,40 @@ verbs: [#{DRA_VERBS.map { |verb| %("#{verb}") }.join(", ")}]
 
   private getter config_json : String { build_config_json }
 
-  private def configmap_manifest : String
+  private def secret_manifest : String
     {
       "apiVersion" => "v1",
-      "kind"       => "ConfigMap",
+      "kind"       => "Secret",
+      "type"       => "Opaque",
       "metadata"   => {
-        "name"      => CLUSTER_CONFIG_CONFIGMAP_NAME,
+        "name"      => CLUSTER_CONFIG_SECRET_NAME,
         "namespace" => "kube-system",
       },
-      "data" => {
+      "stringData" => {
         CLUSTER_CONFIG_FILE_NAME => config_json,
       },
     }.to_yaml
+  end
+
+  # Only after the pod that mounts the Secret is running: until then the old pod still mounts the
+  # ConfigMap and would not start again without it. When the rollout does not finish in time the
+  # ConfigMap stays, and the next `create` removes it.
+  private def remove_legacy_configmap : Nil
+    rollout = run_shell_command(
+      "kubectl -n kube-system rollout status deployment/#{CLUSTER_AUTOSCALER_NAME} --timeout=180s",
+      configuration.kubeconfig_path, settings.hetzner_token,
+      abort_on_error: false, print_output: false
+    )
+    unless rollout.success?
+      log_line "The Cluster Autoscaler has not rolled out yet, so the old #{LEGACY_CONFIGMAP_NAME} ConfigMap is kept for now", log_prefix: default_log_prefix
+      return
+    end
+
+    run_shell_command(
+      "kubectl -n kube-system delete configmap #{LEGACY_CONFIGMAP_NAME} --ignore-not-found",
+      configuration.kubeconfig_path, settings.hetzner_token,
+      abort_on_error: false, print_output: false
+    )
   end
 
   private def default_log_prefix : String

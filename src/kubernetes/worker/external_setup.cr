@@ -82,7 +82,7 @@ class Kubernetes::Worker::ExternalSetup
       if settings.addons.gvisor.enabled?
         log_line "addons.gvisor is enabled, but runsc is installed by the setup script this node skipped: install it manually (see the gVisor section of the docs) or re-initialize the node", node.host
       end
-      deploy_firewall(instance, node_ssh, node.ssh_port, use_sudo)
+      deploy_firewall(instance, node_ssh, node.ssh_port, masters, use_sudo)
       log_line "...external node #{node.host} set up", node.host
       return
     end
@@ -100,7 +100,7 @@ class Kubernetes::Worker::ExternalSetup
     # DNS resolver (same as cloud-init)
     run_ssh(node_ssh, instance, node.ssh_port, sudo_command("echo nameserver 8.8.8.8 > /etc/k8s-resolv.conf", use_sudo))
 
-    deploy_firewall(instance, node_ssh, node.ssh_port, use_sudo)
+    deploy_firewall(instance, node_ssh, node.ssh_port, masters, use_sudo)
 
     # e. Pre-k3s commands
     run_pre_k3s_commands(node_ssh, instance, node.ssh_port, pool, use_sudo)
@@ -148,8 +148,8 @@ class Kubernetes::Worker::ExternalSetup
     run_ssh(ssh, instance, port, sudo_command("export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq #{packages_str}", use_sudo))
   end
 
-  private def deploy_firewall(instance, ssh, port, use_sudo)
-    @local_firewall_setup.deploy_with_ssh(instance, ssh, port, use_sudo)
+  private def deploy_firewall(instance, ssh, port, masters, use_sudo)
+    @local_firewall_setup.deploy_with_ssh(instance, ssh, port, masters, use_sudo)
   end
 
   private def run_pre_k3s_commands(ssh, instance, port, pool, use_sudo)

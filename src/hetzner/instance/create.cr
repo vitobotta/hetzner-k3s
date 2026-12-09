@@ -119,7 +119,7 @@ class Hetzner::Instance::Create
     instance
   end
 
-  def self.cloud_init(settings, ssh_port = 22, snapshot_os = "default", additional_packages = [] of String, additional_pre_k3s_commands = [] of String, additional_post_k3s_commands = [] of String, init_commands = [] of String, grow_root_partition_automatically = true)
+  def self.cloud_init(settings, ssh_port = 22, snapshot_os = "default", additional_packages = [] of String, additional_pre_k3s_commands = [] of String, additional_post_k3s_commands = [] of String, init_commands = [] of String, grow_root_partition_automatically = true, static_node_ips = [] of String)
     CloudInitGenerator.new(
       settings: settings,
       ssh_port: ssh_port,
@@ -128,7 +128,8 @@ class Hetzner::Instance::Create
       additional_pre_k3s_commands: additional_pre_k3s_commands,
       additional_post_k3s_commands: additional_post_k3s_commands,
       init_commands: init_commands,
-      grow_root_partition_automatically: grow_root_partition_automatically
+      grow_root_partition_automatically: grow_root_partition_automatically,
+      static_node_ips: static_node_ips
     ).generate
   end
 

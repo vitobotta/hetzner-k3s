@@ -6,6 +6,7 @@ require "../../configuration/models/external_node"
 require "../../hetzner/load_balancer"
 require "../deployment_helper"
 require "../util"
+require "../metadata_guard"
 require "./labels_and_taints_generator"
 
 class Kubernetes::Script::WorkerGenerator
@@ -55,6 +56,7 @@ class Kubernetes::Script::WorkerGenerator
       kubelet_provider_id:              kubelet_provider_id(pool, external_node),
       external_node_name:               external_node_name(pool, external_node),
       is_external:                      is_external.to_s,
+      metadata_guard:                   ::Kubernetes::MetadataGuard.install_snippet(@settings),
     })
   end
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=hetzner-k3s guard for the Hetzner metadata service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hetzner-k3s-metadata-guard
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

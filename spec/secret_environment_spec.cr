@@ -296,31 +296,40 @@ describe Configuration::SecretEnvironment do
     end
   end
 
-  describe "the notice for the read-only token from the environment" do
-    it "names the variable while it supplies the local firewall token" do
+  describe "the notices for the retired IP query server settings" do
+    token_notice = "networking.public_network.hetzner_ips_token (or HETZNER_IPS_TOKEN) is no longer used and no Hetzner token is written to the nodes any more. Remove it and revoke that token in the Hetzner Console"
+
+    it "says that a read-only token from the environment can be revoked" do
       with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
-        Configuration::Main.from_yaml(RoutingSpec.config(false)).ips_token_source_notice.should eq(
-          "The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable"
-        )
+        Configuration::Main.from_yaml(RoutingSpec.config(false)).legacy_firewall_notices.should eq([token_notice])
       end
     end
 
-    it "stays quiet if the configuration file sets the token" do
-      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+    it "says the same for a token in the configuration file" do
+      with_secret_env do
         yaml = RoutingSpec.config(false).sub("public_network:\n", "public_network:\n    hetzner_ips_token: ips-from-config\n")
-        Configuration::Main.from_yaml(yaml).ips_token_source_notice.should be_nil
+        Configuration::Main.from_yaml(yaml).legacy_firewall_notices.should eq([token_notice])
       end
     end
 
-    it "stays quiet without the local firewall" do
-      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
-        Configuration::Main.from_yaml(RoutingSpec.config).ips_token_source_notice.should be_nil
-      end
-    end
-
-    it "stays quiet if the token comes from .env, which has its own line" do
+    it "and for a token from .env" do
       with_secret_env(dot_env: {"HETZNER_IPS_TOKEN" => "ips-from-dotenv"}) do
-        Configuration::Main.from_yaml(RoutingSpec.config(false)).ips_token_source_notice.should be_nil
+        Configuration::Main.from_yaml(RoutingSpec.config(false)).legacy_firewall_notices.should eq([token_notice])
+      end
+    end
+
+    it "ignores the variable without the local firewall, where it may belong to another project" do
+      with_secret_env({"HETZNER_IPS_TOKEN" => "ips-from-env"}) do
+        Configuration::Main.from_yaml(RoutingSpec.config).legacy_firewall_notices.should be_empty
+      end
+    end
+
+    it "says that the IP query server URL can go" do
+      with_secret_env do
+        yaml = RoutingSpec.config(false).sub("public_network:\n", "public_network:\n    hetzner_ips_query_server_url: https://ips.example.com\n")
+        notices = Configuration::Main.from_yaml(yaml).legacy_firewall_notices
+        notices.size.should eq(1)
+        notices.first.should contain("hetzner_ips_query_server_url is no longer used")
       end
     end
 
@@ -332,7 +341,7 @@ describe Configuration::SecretEnvironment do
           output = IO::Memory.new
           Configuration::Loader.new(file.path, nil, false, output)
 
-          output.to_s.should contain("[Configuration] The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable")
+          output.to_s.should contain("[Configuration] #{token_notice}")
           output.to_s.should_not contain("ips-from-env")
         end
       end

@@ -1,5 +1,6 @@
 require "./volume/host_path"
 require "./volume/config_map"
+require "./volume/secret"
 
 class Kubernetes::Resources::Pod
   class Spec
@@ -10,8 +11,9 @@ class Kubernetes::Resources::Pod
       property name : String?
       property hostPath : HostPath?
       property configMap : ConfigMap?
+      property secret : Secret?
 
-      def initialize(@name : String? = nil, @hostPath : HostPath? = nil, @configMap : ConfigMap? = nil)
+      def initialize(@name : String? = nil, @hostPath : HostPath? = nil, @configMap : ConfigMap? = nil, @secret : Secret? = nil)
       end
     end
   end

@@ -6,9 +6,18 @@
 example.com {
     reverse_proxy app:4567
 
+    # Caddy keeps the request headers in its access log and redacts only the standard credential
+    # headers (Authorization, Cookie). Nodes of hetzner-k3s v2.24.0 and earlier send a Hetzner API
+    # token in Hetzner-Token, so that header is dropped before anything is written. The server is no
+    # longer needed by newer versions; keep it only until every cluster has been upgraded.
     log {
         output file /var/log/caddy/access.log
-        format json
+        format filter {
+            wrap json
+            fields {
+                request>headers>Hetzner-Token delete
+            }
+        }
     }
 
     encode gzip

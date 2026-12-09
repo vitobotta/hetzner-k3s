@@ -119,6 +119,8 @@ else
   KUBE_PROXY_ARG=""
 fi
 
+{{ metadata_guard }}
+
 # Create k3s directories
 mkdir -p /etc/rancher/k3s{% if gvisor_enabled == "true" %}
 

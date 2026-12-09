@@ -76,7 +76,7 @@ class Kubernetes::Worker::AutoscaledSynchroniser
         semaphore.send(nil)
         spawn do
           begin
-            update(instance, script)
+            update(instance, script, masters)
             mutex.synchronize { counters = {updated: counters[:updated] + 1, skipped: counters[:skipped], failed: counters[:failed]} }
           rescue ex : Exception
             # A node the autoscaler picked for a scale down can disappear mid-run, so a failure is
@@ -97,8 +97,8 @@ class Kubernetes::Worker::AutoscaledSynchroniser
     counters
   end
 
-  private def update(instance : Hetzner::Instance, script : String) : Nil
-    local_firewall_setup.deploy(instance)
+  private def update(instance : Hetzner::Instance, script : String, masters : Array(Hetzner::Instance)) : Nil
+    local_firewall_setup.deploy(instance, masters)
     deploy_to_instance(instance, script)
   end
 

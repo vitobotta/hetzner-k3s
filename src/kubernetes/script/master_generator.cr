@@ -4,6 +4,7 @@ require "../../configuration/main"
 require "../../configuration/loader"
 require "../deployment_helper"
 require "../util"
+require "../metadata_guard"
 require "./labels_and_taints_generator"
 
 class Kubernetes::Script::MasterGenerator
@@ -64,6 +65,7 @@ class Kubernetes::Script::MasterGenerator
       kube_proxy_enabled:               @settings.networking.cni.kube_proxy?.to_s,
       labels_and_taints:                labels_and_taints,
       additional_post_k3s_commands:     post_k3s_commands,
+      metadata_guard:                   ::Kubernetes::MetadataGuard.install_snippet(@settings),
     })
   end
 

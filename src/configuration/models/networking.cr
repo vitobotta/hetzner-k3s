@@ -25,6 +25,10 @@ module Configuration
       getter service_cidr : String = "10.43.0.0/16"
       getter cluster_dns : String = "10.43.0.10"
       getter cluster_domain : String?
+      # Keeps pods (and non-root processes on the nodes) away from the Hetzner metadata service, which
+      # serves each server's cloud-init user data, secrets included, to anyone who asks. The Hetzner
+      # CSI driver keeps its access.
+      getter restrict_metadata_service : Bool = true
 
       # Whether the nodes filter their own traffic. The local firewall is only ever installed
       # without a private network, whatever `use_local_firewall` says, so this, and not the

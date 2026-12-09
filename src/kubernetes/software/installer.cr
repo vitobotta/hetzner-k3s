@@ -5,6 +5,7 @@ require "../../hetzner/instance"
 require "../../hetzner/load_balancer"
 require "../../util/ssh"
 require "./cilium"
+require "./metadata_service_policy"
 require "./hetzner/secret"
 require "./hetzner/cloud_controller_manager"
 require "./hetzner/csi_driver"
@@ -20,6 +21,7 @@ class Kubernetes::Software::Installer
 
   def install_all(first_master, masters, ssh, autoscaling_worker_node_pools)
     install_cni_if_needed
+    Kubernetes::Software::MetadataServicePolicy.new(@configuration, @settings).install
     create_hetzner_secret
     install_hetzner_cloud_controller_manager_if_enabled
     # After the Cloud Controller Manager: until it initialises a node, the node carries the

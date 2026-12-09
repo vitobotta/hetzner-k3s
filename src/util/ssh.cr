@@ -18,6 +18,13 @@ class Util::SSH
   # Default delay between retries in seconds
   DEFAULT_RETRY_DELAY = 5
 
+  # What the remote side runs. The command itself goes over stdin into a file only the SSH user can
+  # read, and runs from there with the user's login shell, the shell that used to run it with -c.
+  # The install scripts carry the k3s token, so they must not sit on a command line: locally in the
+  # ssh arguments, and on the node in `sh -c '<script>'`, both readable in `ps` by any user. The
+  # command's stdin is at end of file, as it was before.
+  REMOTE_RUNNER = %(f=$(mktemp) || exit 1; trap 'rm -f "$f"; exit 1' HUP INT TERM; cat > "$f"; "${SHELL:-/bin/sh}" "$f" < /dev/null; s=$?; rm -f "$f"; exit $s)
+
   # How long the parsed `tailscale status` output is reused. Every SSH command
   # resolves the host, so without this the CLI would run dozens to hundreds of
   # times during a single `create`.
@@ -149,6 +156,7 @@ class Util::SSH
     # Run the SSH command
     status = Process.run("ssh",
       args: ssh_args,
+      input: IO::Memory.new(command),
       output: output_streams[:out],
       error: output_streams[:err]
     )
@@ -184,8 +192,8 @@ class Util::SSH
       args.concat(["-i", private_ssh_key_path])
     end
 
-    # Add port, user@host, and command
-    args.concat(["-p", port.to_s, "--", "#{@user}@#{host_ip_address}", command])
+    # Add port and user@host; the command itself goes over stdin (REMOTE_RUNNER)
+    args.concat(["-p", port.to_s, "--", "#{@user}@#{host_ip_address}", REMOTE_RUNNER])
 
     args
   end

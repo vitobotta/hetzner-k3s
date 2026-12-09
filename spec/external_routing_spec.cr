@@ -247,7 +247,7 @@ describe "Externally routed private networks" do
     RoutingSpec.with_loader(yaml) do |loader|
       loader.settings.networking.public_network.use_local_firewall.should be_true
       ssh = RoutingSpec::RecordingSSH.new("/nonexistent/test-key")
-      Kubernetes::LocalFirewall::Setup.new(loader.settings, ssh).deploy_with_ssh(RoutingSpec.master, ssh, 2222)
+      Kubernetes::LocalFirewall::Setup.new(loader.settings, ssh).deploy_with_ssh(RoutingSpec.master, ssh, 2222, [RoutingSpec.master])
       ssh.commands.should be_empty
     end
   end
@@ -255,7 +255,7 @@ describe "Externally routed private networks" do
   it "still deploys the local firewall in public external mode" do
     RoutingSpec.with_loader(RoutingSpec.config(private_network: false, routing: false)) do |loader|
       ssh = RoutingSpec::RecordingSSH.new("/nonexistent/test-key")
-      Kubernetes::LocalFirewall::Setup.new(loader.settings, ssh).deploy_with_ssh(RoutingSpec.master, ssh, 2222)
+      Kubernetes::LocalFirewall::Setup.new(loader.settings, ssh).deploy_with_ssh(RoutingSpec.master, ssh, 2222, [RoutingSpec.master])
       ssh.commands.size.should eq(2)
       ssh.commands.last.should contain("systemctl restart firewall.service")
     end
