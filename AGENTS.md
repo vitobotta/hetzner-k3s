@@ -22,7 +22,7 @@ Key commands:
 - `crystal build src/hetzner-k3s.cr`: build debug binary
 - `crystal build src/hetzner-k3s.cr --release`: build release binary
 - `crystal build src/hetzner-k3s.cr --release --static`: static Linux build, the form CI ships
-- `crystal spec`: offline spec suite (49 spec files, 616 examples, about 5 s)
+- `crystal spec`: offline spec suite (49 spec files, 629 examples, about 5 s)
 - `crystal tool format --check <files>`: formatting check on the files you touched only
 - `mkdocs build --strict`: build the docs site
 
@@ -42,7 +42,8 @@ Entry point: `src/hetzner-k3s.cr`, an Admiral-based CLI with subcommands `create
 
 `templates/` holds the shell and manifests the generators render:
 `master_install_script.sh`, `worker_install_script.sh`, `cloud_init.yaml`,
-`cloud_init_wait_script.sh`, `cilium_values.yaml`, `firewall/` (the local
+`cloud_init_wait_script.sh`, `cilium_values.yaml`, `node_kubectl.sh` (the API
+access the firewall and the metadata guard share), `firewall/` (the local
 firewall and the node address publisher), `metadata_guard/`, `ssh/`, the two
 upgrade plan manifests and the Hetzner cloud secret manifest. They are embedded
 with `read_file` at compile time, so editing one requires a rebuild.
@@ -57,7 +58,7 @@ docker compose run --rm --no-deps -T hetzner-k3s crystal spec
 
 `spec/routing_spec_helper.cr` runs the generated shell with stubbed `curl`, `ip`,
 `ssh`, `systemctl` and `journalctl`, and writes to a temporary directory. No API
-token, no network, no cluster: 49 spec files, 616 examples, about 5 s. Several
+token, no network, no cluster: 49 spec files, 629 examples, about 5 s. Several
 specs run the real node scripts, so the machine running the suite needs `bash`
 and `jq`; the dev container and the GitHub runner have both. `spec/docs_configuration_spec.cr`
 reads the YAML samples in `docs/` and `README.md` with the real models, so a
