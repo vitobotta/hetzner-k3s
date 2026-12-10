@@ -372,20 +372,23 @@ describe "the node address publisher" do
     publisher_run("run_once && next_interval", "m1", "")[:output].should contain("\n30")
   end
 
-  it "keeps the current list if the load balancers cannot be listed and none are known yet" do
+  it "carries over the published addresses if the load balancers cannot be listed and none are known yet" do
     result = publisher_run("run_once; echo \"status=$?\"", "m1", "198.51.100.1\n198.51.100.50", "load_balancers_down")
 
-    result[:applied].should eq("")
-    result[:output].should contain("none are known yet, keeping the current list")
-    result[:output].should contain("status=1")
+    result[:output].should contain("none are known yet, carrying over the published addresses")
+    result[:output].should contain("status=0")
+    # The load balancer in the published list stays, and the servers of this run are added.
+    result[:applied].should contain("198.51.100.50")
+    result[:applied].should contain("198.51.100.3")
   end
 
-  it "reuses the load balancers it knows if a later listing fails" do
-    result = publisher_run("LOAD_BALANCERS_KNOWN=true; LOAD_BALANCER_IPS=198.51.100.50; run_once", "m1", "", "load_balancers_down")
+  it "reuses the load balancers it knows if a later listing fails, and carries nothing over" do
+    result = publisher_run("LOAD_BALANCERS_KNOWN=true; LOAD_BALANCER_IPS=198.51.100.50; run_once", "m1", "203.0.113.200", "load_balancers_down")
 
     result[:output].should contain("reusing the last known addresses")
     result[:applied].should contain("198.51.100.50")
     result[:applied].should contain("198.51.100.2")
+    result[:applied].should_not contain("203.0.113.200")
   end
 
   it "publishes nothing when the cluster has no server, load balancer or Ready node" do

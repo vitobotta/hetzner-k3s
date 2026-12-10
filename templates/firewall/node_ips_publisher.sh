@@ -208,7 +208,7 @@ publish() {
 }
 
 run_once() {
-    local token server_ips node_ips ips
+    local token server_ips node_ips ips carried=""
 
     token=$(read_token)
     if [ -z "$token" ]; then
@@ -228,10 +228,11 @@ run_once() {
         elif [ "$LOAD_BALANCERS_KNOWN" = "true" ]; then
             log "Could not list the load balancers, reusing the last known addresses"
         else
-            # Nothing to reuse right after a start: a list without them would cut off the load
-            # balancers the published one still holds.
-            log "Could not list the load balancers and none are known yet, keeping the current list"
-            return 1
+            # Nothing to reuse right after a start. The published addresses are carried over for
+            # this run: the load balancers among them stay, and new servers are still added. The
+            # first listing that succeeds drops whatever is stale.
+            log "Could not list the load balancers and none are known yet, carrying over the published addresses"
+            carried=$(kubectl_admin -n "$NAMESPACE" get configmap "$CONFIGMAP" -o jsonpath='{.data.ips}' 2>/dev/null || true)
         fi
     fi
     unset token
@@ -243,7 +244,7 @@ run_once() {
         return 1
     fi
 
-    ips=$(printf '%s\n%s\n%s\n' "$server_ips" "$LOAD_BALANCER_IPS" "$node_ips" | only_ipv4 | sort -u)
+    ips=$(printf '%s\n%s\n%s\n%s\n' "$server_ips" "$LOAD_BALANCER_IPS" "$node_ips" "$carried" | only_ipv4 | sort -u)
 
     # A list without a single node would cut every node off the others. It cannot be right, so it
     # is never published.
