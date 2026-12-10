@@ -121,6 +121,33 @@ describe "the local firewall deployed over SSH" do
     decoded(script, "/etc/hetzner-k3s/static-node-ips").should eq("192.0.2.5\n192.0.2.6")
   end
 
+  it "stops the services of earlier firewall versions and deletes their unit files" do
+    in_temp_directory do |directory|
+      units = "#{directory}/units"
+      Dir.mkdir(units)
+      legacy = %w[firewall_updater iptables_restore ipset_restore firewall-updater]
+      (legacy + %w[firewall k3s-agent]).each { |name| File.write("#{units}/#{name}.service", "[Service]\n") }
+      File.write("#{units}/firewall_updater.service", %([Service]\nEnvironment="TOKEN=old-token"\n))
+
+      script = deployed(public_yaml, master: false).last
+      cleanup = script[0...script.index("# Remove old firewall scripts").not_nil!].gsub("/etc/systemd/system/", "#{units}/")
+      stubs = <<-BASH
+        systemctl() {
+          echo "$*" >> "#{directory}/systemctl"
+          if [ "$1" = "list-unit-files" ]; then ls "#{units}"; fi
+        }
+        BASH
+      run_bash(stubs + "\n" + cleanup, directory)[:status].success?.should be_true
+
+      Dir.children(units).sort.should eq(["firewall.service", "k3s-agent.service"])
+      calls = File.read("#{directory}/systemctl")
+      legacy.each do |name|
+        calls.should contain("stop #{name}.service")
+        calls.should contain("disable #{name}.service")
+      end
+    end
+  end
+
   it "renders a firewall script that knows nothing of tokens or the IP query server" do
     rendered = decoded(deployed(public_yaml, master: false).first, "/usr/local/bin/firewall.sh")
 

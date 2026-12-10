@@ -15,7 +15,7 @@ What changes:
 
 What the next `create` does to a running cluster with the local firewall:
 
-1. On each master it writes the new firewall script and the list of masters, removes `/etc/hetzner-k3s/hetzner-ips-token`, and starts the publisher. The firewall service restarts once, as on every `create`, and keeps the node addresses it already has until it can read the published list, so no node loses access in between.
+1. On each master it writes the new firewall script and the list of masters, removes `/etc/hetzner-k3s/hetzner-ips-token` and the unit files of earlier firewall versions (`firewall_updater.service`, which holds the token, `iptables_restore.service` and `ipset_restore.service`), and starts the publisher. The firewall service restarts once, as on every `create`, and keeps the node addresses it already has until it can read the published list, so no node loses access in between.
 2. It lets the nodes read the ConfigMap.
 3. Every other node gets the same firewall files, autoscaled nodes included, through the step that already reaches them on every `create`, and keeps its addresses in the same way.
 4. It installs the addons. The autoscaler restarts once, because its configuration changed.

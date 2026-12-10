@@ -27,6 +27,11 @@ class Kubernetes::LocalFirewall::Setup
   NODE_IPS_CONFIGMAP     = "hetzner-k3s-node-ips"
   NODE_IPS_READER        = "hetzner-k3s:node-ips-reader"
 
+  # Units that earlier releases wrote through cloud-init: firewall-updater.service in April 2025,
+  # then firewall_updater.service (with the token in an Environment line) and the two restore
+  # units until the firewall became a single script.
+  LEGACY_FIREWALL_SERVICES = %w[firewall-updater firewall_updater iptables_restore ipset_restore]
+
   AUTOSCALED_NODE_TIMEOUT = 30.seconds
 
   private getter settings : Configuration::Main
@@ -223,12 +228,14 @@ class Kubernetes::LocalFirewall::Setup
 
   private def ensure_firewall_running_with_ssh(instance : Hetzner::Instance, ssh : ::Util::SSH, port : Int32, use_ssh_agent : Bool, master : Bool, use_sudo : Bool = false) : Nil
     inner_script = <<-SCRIPT
-      # Stop and disable old firewall services if they exist
-      for svc in firewall_updater iptables_restore ipset_restore; do
+      # Stop, disable and delete the services of earlier firewall versions. The unit files
+      # must go too: firewall_updater.service carries the Hetzner token in an Environment line.
+      for svc in #{LEGACY_FIREWALL_SERVICES.join(" ")}; do
         if systemctl list-unit-files | grep -q "${svc}.service"; then
           systemctl stop ${svc}.service 2>/dev/null || true
           systemctl disable ${svc}.service 2>/dev/null || true
         fi
+        rm -f /etc/systemd/system/${svc}.service
       done
 
       # Remove old firewall scripts if they exist
