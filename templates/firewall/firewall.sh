@@ -39,7 +39,6 @@ readonly IPSET_TYPE="hash:net"
 readonly IPSET_EXTERNAL_NODES="external_nodes"
 readonly API_PORT=6443
 readonly POLL_INTERVAL=10
-readonly API_TIMEOUT=10
 
 readonly SSH_NETWORKS_FILE="/etc/allowed-networks-ssh.conf"
 readonly API_NETWORKS_FILE="/etc/allowed-networks-kubernetes-api.conf"
@@ -53,6 +52,8 @@ readonly IPSET_RULES_FILE="/etc/iptables/ipsets.v4"
 log() {
     echo "$*"
 }
+
+{{ node_kubectl }}
 
 remove_legacy_token() {
     rm -f "$LEGACY_TOKEN_FILE" /tmp/last_node_ips.txt
@@ -268,14 +269,15 @@ restore_iptables() {
 
 # The published list, one address per line, or nothing at all when it cannot be read: before k3s
 # runs on this node, while the API server is unreachable, or before the first list is published.
-# Only the kubelet's own credential is used, and its client key never leaves the node.
+# Only the kubelet's own credential is used, and its client key never leaves the node. The object is
+# read by its path: `kubectl get configmap` first asks the API server for its discovery documents,
+# which is two more requests on every pass.
 fetch_published_node_ips() {
     [ -x "$K3S_BIN" ] || return 1
     [ -r "$KUBELET_KUBECONFIG" ] || return 1
 
-    "$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout="${API_TIMEOUT}s" \
-        -n "$NODE_IPS_NAMESPACE" get configmap "$NODE_IPS_CONFIGMAP" \
-        -o jsonpath='{.data.ips}' 2>/dev/null
+    node_kubectl get --raw "/api/v1/namespaces/${NODE_IPS_NAMESPACE}/configmaps/${NODE_IPS_CONFIGMAP}" 2>/dev/null |
+        jq -r '.data.ips // empty'
 }
 
 read_static_node_ips() {

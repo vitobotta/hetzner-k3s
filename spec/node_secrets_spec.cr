@@ -214,7 +214,8 @@ describe "the node address list on a node" do
       File.write("#{directory}/kubelet.kubeconfig", "")
       File.write("#{directory}/static", "192.0.2.5\n")
       if published
-        write_executable("#{directory}/k3s", %(echo "$*" >> "#{directory}/k3s-calls"\nprintf '%s' "#{published}"\n))
+        File.write("#{directory}/configmap.json", {metadata: {name: "hetzner-k3s-node-ips"}, data: {ips: published}}.to_json)
+        write_executable("#{directory}/k3s", %(echo "$*" >> "#{directory}/k3s-calls"\ncat "#{directory}/configmap.json"\n))
       else
         write_executable("#{directory}/k3s", "exit 1\n")
       end
@@ -234,7 +235,8 @@ describe "the node address list on a node" do
       result = output[:output]
       if published
         File.read("#{directory}/k3s-calls").should contain("--kubeconfig #{directory}/kubelet.kubeconfig")
-        File.read("#{directory}/k3s-calls").should contain("get configmap hetzner-k3s-node-ips")
+        # Read by its path, so kubectl sends no discovery requests first.
+        File.read("#{directory}/k3s-calls").should contain("get --raw /api/v1/namespaces/kube-system/configmaps/hetzner-k3s-node-ips")
       end
     end
     result.split
@@ -1004,5 +1006,146 @@ describe "the order of a create" do
     end
 
     NodeSecretsSpec.events.sort.should eq((1..3).map { |index| "deploy routing-test-master#{index} master=true" })
+  end
+end
+
+AGENT_LB_STATE_PATH = "/var/lib/rancher/k3s/agent/etc/k3s-agent-load-balancer.json"
+
+private def agent_lb_state(addresses : Array(String)?, server_url : String = "https://203.0.113.50:6443") : String
+  {ServerURL: server_url, ServerAddresses: addresses}.to_pretty_json
+end
+
+# Runs `call` against the functions of the rendered firewall script or metadata service guard, with
+# a kubelet kubeconfig pointing at `server`, the agent load balancer state `state` (none when nil)
+# and a k3s that records its arguments and fails for the servers in `down`.
+private def node_kubectl_run(script : String, server : String, state : String?, down : Array(String) = [] of String,
+                             call : String = "node_kubectl get --raw /api/v1/x || echo failed")
+  result = {status: Process::Status.new(0), output: "", calls: [] of String}
+  in_temp_directory do |directory|
+    rendered = ""
+    RoutingSpec.with_loader(public_yaml(cni: "flannel")) do |loader|
+      rendered = script == "firewall" ? Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings) : Kubernetes::MetadataGuard.render_script(loader.settings)
+    end
+    rendered.should contain(AGENT_LB_STATE_PATH)
+    rendered = rendered.gsub("/usr/local/bin/k3s", "#{directory}/k3s")
+      .gsub("/var/lib/rancher/k3s/agent/kubelet.kubeconfig", "#{directory}/kubelet.kubeconfig")
+      .gsub(AGENT_LB_STATE_PATH, "#{directory}/lb.json")
+    File.write("#{directory}/kubelet.kubeconfig", "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority: /var/lib/rancher/k3s/agent/server-ca.crt\n    server: #{server}\n  name: local\n")
+    File.write("#{directory}/lb.json", state) if state
+    down_patterns = down.map { |address| %(*"--server https://#{address} "*) }
+    write_executable("#{directory}/k3s", <<-BASH)
+      echo "$*" >> "#{directory}/calls"
+      case "$*" in
+        #{down_patterns.empty? ? "--never--" : down_patterns.join(" | ")}) exit 1 ;;
+      esac
+      echo answered
+      BASH
+
+    output = run_bash(without_main(rendered, call), directory)
+    calls = File.exists?("#{directory}/calls") ? File.read("#{directory}/calls").lines.reject(&.empty?) : [] of String
+    result = {status: output[:status], output: output[:output], calls: calls.map(&.gsub(directory, "D"))}
+  end
+  result
+end
+
+private def server_of(call : String) : String?
+  call.match(/--server https:\/\/(\S+) /).try(&.[1])
+end
+
+describe "API access from the node scripts" do
+  around_each { |example| with_clean_secrets { example.run } }
+
+  addresses = ["10.0.0.2:6443", "10.0.0.3:6443", "10.0.0.4:6443"]
+
+  %w[firewall guard].each do |script|
+    it "uses the local API server as it is on a master (#{script})" do
+      result = node_kubectl_run(script, "https://127.0.0.1:6443", agent_lb_state(addresses))
+
+      result[:output].should eq("answered\n")
+      result[:calls].should eq(["kubectl --kubeconfig D/kubelet.kubeconfig --request-timeout=10s get --raw /api/v1/x"])
+    end
+
+    it "connects an agent straight to an API server, never through the agent load balancer (#{script})" do
+      result = node_kubectl_run(script, "https://127.0.0.1:6444", agent_lb_state(addresses))
+
+      result[:output].should eq("answered\n")
+      result[:calls].size.should eq(1)
+      result[:calls][0].should start_with("kubectl --kubeconfig D/kubelet.kubeconfig --server https://")
+      result[:calls][0].should end_with(" --request-timeout=10s get --raw /api/v1/x")
+      addresses.should contain(server_of(result[:calls][0]))
+    end
+  end
+
+  it "tries every server the load balancer knows, then the address the node joined with" do
+    result = node_kubectl_run("guard", "https://127.0.0.1:6444", agent_lb_state(addresses), down: addresses)
+
+    result[:output].should eq("answered\n")
+    servers = result[:calls].map { |call| server_of(call) }
+    servers[0, 3].compact.sort.should eq(addresses)
+    servers[3].should eq("203.0.113.50:6443")
+    servers.size.should eq(4)
+  end
+
+  it "fails when no server answers, without falling back to the load balancer" do
+    result = node_kubectl_run("firewall", "https://127.0.0.1:6444", agent_lb_state(addresses), down: addresses + ["203.0.113.50:6443"])
+
+    result[:output].should eq("failed\n")
+    result[:calls].size.should eq(4)
+    result[:calls].each { |call| server_of(call).should_not be_nil }
+  end
+
+  it "fails without calling anything when the agent knows no server" do
+    result = node_kubectl_run("guard", "https://127.0.0.1:6444", nil)
+
+    result[:output].should eq("failed\n")
+    result[:calls].should be_empty
+  end
+
+  it "uses the address the node joined with while the load balancer lists no server" do
+    result = node_kubectl_run("guard", "https://127.0.0.1:6444", agent_lb_state(nil, "https://10.0.0.2:6443"))
+
+    result[:output].should eq("answered\n")
+    result[:calls].map { |call| server_of(call) }.should eq(["10.0.0.2:6443"])
+  end
+
+  it "keeps bracketed IPv6 servers intact" do
+    result = node_kubectl_run("firewall", "https://[::1]:6444", agent_lb_state(["[2001:db8::2]:6443"], "https://[2001:db8::2]:6443"))
+
+    result[:output].should eq("answered\n")
+    result[:calls].map { |call| server_of(call) }.should eq(["[2001:db8::2]:6443"])
+  end
+
+  it "tries an address once when the load balancer lists the one the node joined with" do
+    result = node_kubectl_run("firewall", "https://127.0.0.1:6444", agent_lb_state(addresses, "https://10.0.0.3:6443"), down: addresses)
+
+    result[:output].should eq("failed\n")
+    result[:calls].map { |call| server_of(call) }.compact.sort.should eq(addresses)
+  end
+
+  it "does not start with the same server every time" do
+    result = node_kubectl_run("guard", "https://127.0.0.1:6444", agent_lb_state(addresses), call: "for i in $(seq 20); do agent_api_servers | sed -n 1p; done")
+
+    result[:output].lines.size.should eq(20)
+    result[:output].lines.uniq.size.should be > 1
+  end
+
+  it "writes the same firewall script to a new server as create deploys" do
+    yaml = public_yaml(cni: "flannel")
+    entry = YAML.parse(cloud_init(yaml, ["192.0.2.5"]))["write_files"].as_a.find { |file| file["path"].as_s == "/usr/local/bin/firewall.sh" }.not_nil!
+    from_cloud_init = Compress::Gzip::Reader.open(IO::Memory.new(Base64.decode(entry["content"].as_s))) { |gzip| gzip.gets_to_end }
+    RoutingSpec.with_loader(yaml) do |loader|
+      from_cloud_init.should eq(Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings))
+    end
+  end
+
+  it "goes through node_kubectl for every kubectl call of the firewall and the guard" do
+    RoutingSpec.with_loader(public_yaml(cni: "flannel")) do |loader|
+      [Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings), Kubernetes::MetadataGuard.render_script(loader.settings)].each do |rendered|
+        # Inserted as it is, not escaped by the template engine.
+        rendered.should contain(Kubernetes::NodeKubectl::FUNCTIONS.chomp)
+        # The two calls inside node_kubectl itself, and no other.
+        rendered.scan(/"\$K3S_BIN" kubectl/).size.should eq(2)
+      end
+    end
   end
 end

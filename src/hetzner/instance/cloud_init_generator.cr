@@ -3,11 +3,11 @@ require "compress/gzip"
 require "base64"
 require "json"
 require "yaml"
+require "../../kubernetes/local_firewall/setup"
 
 class Hetzner::Instance::CloudInitGenerator
   CLOUD_INIT_YAML = {{ read_file("#{__DIR__}/../../../templates/cloud_init.yaml") }}
 
-  FIREWALL_SCRIPT  = {{ read_file("#{__DIR__}/../../../templates/firewall/firewall.sh") }}
   FIREWALL_SERVICE = {{ read_file("#{__DIR__}/../../../templates/firewall/firewall.service") }}
   FIREWALL_STATUS  = {{ read_file("#{__DIR__}/../../../templates/firewall/firewall_status.sh") }}
 
@@ -76,25 +76,10 @@ class Hetzner::Instance::CloudInitGenerator
     format_file_content(@settings.networking.allowed_networks.ssh.join("\n"))
   end
 
+  # The same script `create` deploys over SSH, from the same variables, so that a new server (an
+  # autoscaled one in particular, which only ever has this copy) never runs a different firewall.
   private def firewall_script
-    script = Crinja.render(FIREWALL_SCRIPT, {
-      ssh_port:                   @settings.networking.ssh.port,
-      cluster_cidr:               @settings.networking.cluster_cidr,
-      service_cidr:               @settings.networking.service_cidr,
-      node_port_range_iptables:   @settings.networking.node_port_range_iptables,
-      node_port_firewall_enabled: @settings.networking.node_port_firewall_enabled,
-      external_node_ips:          external_node_ips,
-    })
-    format_file_content(script)
-  end
-
-  private def external_node_ips
-    ips = [] of String
-    @settings.worker_node_pools.each do |pool|
-      next unless pool.external?
-      pool.external.try(&.nodes.each { |node| ips << node.host })
-    end
-    ips.join("\n")
+    format_file_content(::Kubernetes::LocalFirewall::Setup.render_firewall_script(@settings))
   end
 
   private def firewall_service
