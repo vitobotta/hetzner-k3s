@@ -1115,6 +1115,29 @@ describe "API access from the node scripts" do
     result[:calls].map { |call| server_of(call) }.should eq(["[2001:db8::2]:6443"])
   end
 
+  it "tries an address once when the load balancer lists the one the node joined with" do
+    result = node_kubectl_run("firewall", "https://127.0.0.1:6444", agent_lb_state(addresses, "https://10.0.0.3:6443"), down: addresses)
+
+    result[:output].should eq("failed\n")
+    result[:calls].map { |call| server_of(call) }.compact.sort.should eq(addresses)
+  end
+
+  it "does not start with the same server every time" do
+    result = node_kubectl_run("guard", "https://127.0.0.1:6444", agent_lb_state(addresses), call: "for i in $(seq 20); do agent_api_servers | sed -n 1p; done")
+
+    result[:output].lines.size.should eq(20)
+    result[:output].lines.uniq.size.should be > 1
+  end
+
+  it "writes the same firewall script to a new server as create deploys" do
+    yaml = public_yaml(cni: "flannel")
+    entry = YAML.parse(cloud_init(yaml, ["192.0.2.5"]))["write_files"].as_a.find { |file| file["path"].as_s == "/usr/local/bin/firewall.sh" }.not_nil!
+    from_cloud_init = Compress::Gzip::Reader.open(IO::Memory.new(Base64.decode(entry["content"].as_s))) { |gzip| gzip.gets_to_end }
+    RoutingSpec.with_loader(yaml) do |loader|
+      from_cloud_init.should eq(Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings))
+    end
+  end
+
   it "goes through node_kubectl for every kubectl call of the firewall and the guard" do
     RoutingSpec.with_loader(public_yaml(cni: "flannel")) do |loader|
       [Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings), Kubernetes::MetadataGuard.render_script(loader.settings)].each do |rendered|
