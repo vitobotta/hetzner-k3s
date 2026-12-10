@@ -40,6 +40,8 @@ log() {
     echo "$*"
 }
 
+{{ node_kubectl }}
+
 ipt() {
     iptables -w "$@"
 }
@@ -111,8 +113,7 @@ fill_pod_chain() {
 # 1.28, so the kubelet's client certificate is the fallback.
 resolve_node_name() {
     [ -z "$NODE_NAME" ] || return 0
-    NODE_NAME=$("$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout=10s \
-        auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null)
+    NODE_NAME=$(node_kubectl auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null)
     if [ -z "$NODE_NAME" ] && command -v openssl >/dev/null 2>&1; then
         NODE_NAME=$(openssl x509 -noout -subject -nameopt multiline \
             -in "$KUBELET_CLIENT_CERT" 2>/dev/null | awk -F' = ' '/commonName/ {print $2}')
@@ -130,7 +131,7 @@ csi_pod_ips() {
     # `kubectl get pods` is a consistent read, which Kubernetes before 1.31 serves from the
     # datastore: every pod of kube-system, for every node, on every pass. A list a moment old is
     # fine here, because the loop asks again 5 seconds later.
-    "$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout=10s get --raw \
+    node_kubectl get --raw \
         "/api/v1/namespaces/kube-system/pods?resourceVersion=0&fieldSelector=spec.nodeName%3D${NODE_NAME}&labelSelector=${CSI_SELECTOR_QUERY}" 2>/dev/null |
         grep -o '"podIP":"[0-9.]*"' | cut -d'"' -f4 | sort -u
     return "${PIPESTATUS[0]}"

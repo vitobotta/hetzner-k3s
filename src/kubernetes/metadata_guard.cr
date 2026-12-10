@@ -1,5 +1,6 @@
 require "crinja"
 require "../configuration/main"
+require "./node_kubectl"
 
 # Keeps the Hetzner metadata service, which serves every server's cloud-init user data without
 # authentication, away from pods and from non-root processes on the nodes
@@ -31,6 +32,7 @@ class Kubernetes::MetadataGuard
     Crinja.render(GUARD_SCRIPT, {
       cluster_cidr:       settings.networking.cluster_cidr,
       filter_pod_traffic: filter_pod_traffic?(settings).to_s,
+      node_kubectl:       ::Kubernetes::NodeKubectl::FUNCTIONS.chomp,
     })
   end
 

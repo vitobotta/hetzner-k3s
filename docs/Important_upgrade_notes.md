@@ -1,5 +1,20 @@
 # Important Upgrade Notes
 
+## Node Services Connect to the API Servers Directly - Thursday, December 10, 2026
+
+v2.25.0 made two node services read from the Kubernetes API with the kubelet credential: the local firewall reads the node address ConfigMap every 10 seconds, and on Flannel clusters the metadata guard lists the node's hcloud-csi pods every 5 seconds. On a worker that kubeconfig points at the k3s agent load balancer on `127.0.0.1:6444`, which does not pass a client's close on to the server ([k3s-io/k3s#14900](https://github.com/k3s-io/k3s/issues/14900): every release since v1.32.0, v1.31.4, v1.30.8 and v1.29.12, and still in v1.35.11, v1.36.7 and v1.37.3). Each of those short-lived requests therefore left a connection open on a master. With a few dozen workers, k3s on the masters gains tens of thousands of goroutines and open files an hour and grows until the server runs out of memory and restarts, usually one master after the other, which shows up as etcd member alerts. A master's own services were never affected, since its kubeconfig points at its local API server.
+
+Both services now connect straight to one of the API servers the agent load balancer knows, read from `/var/lib/rancher/k3s/agent/etc/k3s-agent-load-balancer.json`, in random order, and try the next one if a server does not answer. They never fall back to the load balancer: a node that knows no server keeps the firewall addresses and the metadata guard's pod list it already has until the next attempt. The firewall also reads the ConfigMap with one request instead of three.
+
+Affected: clusters created or upgraded with v2.25.0 that have workers and use the local firewall, or Flannel with `restrict_metadata_service` left on.
+
+What the next `create` does:
+
+- The firewall script reaches every node, autoscaled and external ones included, and the firewall service restarts once, as on every `create`.
+- The metadata guard reaches the masters and cloud workers through the install scripts and restarts there. Existing autoscaled nodes get it only with `synchronise_autoscaled_nodes: true`, or as the autoscaler replaces them, so on a Flannel cluster turn that setting on for this run. External nodes that are already initialized do not get it: copy `/usr/local/bin/hetzner-k3s-metadata-guard` from a cloud worker (the script is the same on every node of a cluster) and run `systemctl restart hetzner-k3s-metadata-guard`.
+
+Connections that already leaked stay open until k3s restarts on the master that holds them. After `create`, restart k3s on the masters one at a time with `systemctl restart k3s`, and wait for the node to be Ready and for etcd to have a leader before moving to the next one. The open file count of the k3s process (`ls /proc/$(systemctl show -p MainPID --value k3s)/fd | wc -l`) should then stay flat. A master close to running out of memory before the upgrade can be restarted the same way to buy time.
+
 ## No Hetzner Token on the Nodes, and Pods Kept Away from the Metadata Service - Thursday, December 10, 2026
 
 This release fixes a security problem on clusters that use the local firewall (`private_network.enabled: false` with `use_local_firewall: true`). Up to v2.24.0 hetzner-k3s wrote a Hetzner API token to every node of such a cluster, so the firewall could ask the IP query server for the node addresses: `hetzner_ips_token` if set, otherwise the main read-write `hetzner_token`. The token sat in the cloud-init user data of each server, and any pod could read that user data from the Hetzner metadata service at `169.254.169.254` without a credential. A read-write token gives control of every server, volume and snapshot in the project. Clusters with a private network never had the token on their nodes, but on every cluster the same user data holds the k3s join token of autoscaled nodes and any private registry credentials.

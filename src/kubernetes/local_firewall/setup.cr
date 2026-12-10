@@ -5,6 +5,7 @@ require "../../configuration/main"
 require "../../hetzner/instance"
 require "../../hetzner/load_balancer"
 require "../../util/ssh"
+require "../node_kubectl"
 
 # The local firewall of a cluster on the public network. Each node allows all traffic from the other
 # nodes of the cluster, whose addresses it reads from a ConfigMap that a service on the masters
@@ -158,6 +159,7 @@ class Kubernetes::LocalFirewall::Setup
       node_port_range_iptables:   settings.networking.node_port_range_iptables,
       node_port_firewall_enabled: settings.networking.node_port_firewall_enabled,
       external_node_ips:          external_node_ips_list(settings).join("\n"),
+      node_kubectl:               ::Kubernetes::NodeKubectl::FUNCTIONS.chomp,
     })
   end
 
