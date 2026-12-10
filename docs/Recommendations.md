@@ -74,44 +74,29 @@ For larger clusters, the default setup has some limitations that need to be addr
 
 Hetzner's private networks, used in hetzner-k3s' default configuration, only support up to 100 nodes. If your cluster is going to grow beyond that, you need to disable the private network in your configuration, to use the public network instead (no worries, all traffic between nodes is automatically encrypted with Wireguard).
 
-### Large Cluster Architecture (Since v2.2.8)
+### Large Cluster Architecture
 
-Support for large clusters has significantly improved since version 2.2.8. The main changes include:
+Large clusters run on the public network with the local firewall (`use_local_firewall: true`) instead of Hetzner's firewall, which is slow to update and capped per project. Each node runs an iptables and ipset script that allows all traffic from the other nodes of the cluster, and only SSH and the Kubernetes API from `allowed_networks`.
 
-1. **Custom Firewall**: Instead of using Hetzner's firewall (which is slow to update), a custom firewall solution was implemented
-2. **IP Query Server**: A simple container that checks the Hetzner API every 30 seconds to get the list of all node IPs
-3. **Automatic Updates**: Firewall rules are automatically updated without manual intervention
+The list of node addresses comes from inside the cluster. A small service on the masters reads the cluster's servers, the servers of its autoscaled node groups and the load balancers in front of them from the Hetzner API, with the token the cluster already holds in the `hcloud` Secret, and stores the addresses in the `kube-system/hetzner-k3s-node-ips` ConfigMap. Every node reads that ConfigMap every 10 seconds with its own kubelet credential, which RBAC allows for that one object only. The autoscaler's new servers are listed as soon as they exist, so the masters accept them before they join.
+
+The publisher reads the servers every 30 seconds while each list fits in one page of 50, which comes to about 300 API requests an hour, out of the 3600 a project is allowed and shares with the cloud controller manager, the CSI driver and the autoscaler. A run that needs more pages waits as many intervals before the next one, so the rate stays the same on a large cluster and the list is refreshed less often: with 500 labelled servers and 300 autoscaled ones a run reads 16 pages and the next follows 4 minutes later. A new autoscaled server can wait that long before the other nodes accept it, while its k3s agent keeps retrying, and that time counts toward the autoscaler's node provisioning timeout (`--max-node-provision-time`, 15 minutes by default).
+
+No Hetzner token is written to the nodes, and no outside service is involved. Versions up to v2.24.0 used an IP query server for this, with a Hetzner token on every node: see [Important upgrade notes](Important_upgrade_notes.md) for moving a cluster off it.
+
+The firewall of every node trusts:
+
+- the servers labelled `cluster=<cluster name>`, and the autoscaled servers of the cluster's node groups (label `hcloud/node-group`);
+- the load balancers that target any of those servers, such as the API load balancer and the ones the cloud controller manager creates for Services;
+- the addresses of the Ready nodes, external nodes included;
+- the masters, always, even before a list has been published;
+- the addresses and networks in `networking.public_network.additional_trusted_networks`.
+
+Other servers in the same Hetzner project are not trusted. Add their addresses to `additional_trusted_networks` if they need to reach the nodes on ports other than SSH and the API. An autoscaled pool with `include_cluster_name_as_prefix: false` is looked up by its bare name, so a pool with the same name in another cluster of the project is trusted too.
+
+A list that cannot be read (the API server is down, or the publisher has not run yet) changes nothing: each node keeps the addresses it already has, and a list is never applied empty.
 
 ### Setting Up Large Clusters
-
-#### Step 1: Set Up IP Query Server
-
-The IP query server runs as a simple container. You can easily set it up on any Docker-enabled server using the `docker-compose.yml` file in the `ip-query-server` folder of this repository.
-
-```yaml
-# docker-compose.yml
-version: '3.8'
-services:
-  ip-query-server:
-    build: ./ip-query-server
-    ports:
-      - "8080:80"
-    environment:
-      - HETZNER_TOKEN=your_token_here
-  caddy:
-    image: caddy:2
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile
-    depends_on:
-      - ip-query-server
-```
-
-Replace `example.com` in the Caddyfile with your actual domain name and `mail@example.com` with your email address for Let's Encrypt certificates.
-
-#### Step 2: Update Cluster Configuration
 
 ```yaml
 hetzner_token: <your token>
@@ -134,10 +119,8 @@ networking:
   public_network:
     ipv4: true
     ipv6: true
-    # Use custom IP query server for large clusters
-    hetzner_ips_query_server_url: https://ip-query.example.com
     use_local_firewall: true  # Enable custom firewall
-    # hetzner_ips_token: "<read-only token>"  # keep the read/write token off the nodes, see below
+    # additional_trusted_networks: []  # servers outside the cluster that the nodes should trust
     # use_hetzner_firewall: false  # skip Hetzner's own firewall as well for very large clusters
   private_network:
     enabled: false  # Disable private network for >100 nodes
@@ -193,30 +176,17 @@ k3s_upgrade_concurrency: 2  # Can upgrade more nodes simultaneously
 - **CIDR Sizing**: Use larger cluster and service CIDR ranges to accommodate more pods and services
 - **Encryption**: Enable CNI encryption when using public networks
 - **Firewall**: The custom firewall automatically manages allowed IPs without opening ports to the public
+- **Metadata service**: Pods cannot reach the Hetzner metadata service, which serves each server's cloud-init user data; see [The Hetzner metadata service](Creating_a_cluster.md#the-hetzner-metadata-service)
 
-#### Keeping the Hetzner Token Off the Nodes
+#### No Hetzner Token on the Nodes
 
-The local firewall needs a Hetzner token for a single read-only call: it lists the cluster's own server addresses so the node set can be kept current. Nothing else on a node uses that token, so you can supply a dedicated one that cannot create, resize or delete anything:
-
-1. In the Hetzner Console open the project, go to Security, API tokens, and generate a token restricted to read access.
-2. Set it as `networking.public_network.hetzner_ips_token` in the cluster config, or set `HETZNER_IPS_TOKEN` in the environment or in the `.env` file next to the config, so the token stays out of a committed file. A token from the variable is named in the `create` output (`The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable`), never its value.
-
-The token has to belong to the cluster's own project. A token for another project does not fail: the lookup succeeds, and the firewall replaces its node set with that project's addresses, which drops the traffic between the cluster's own nodes. That is not the "keeps using the last known addresses" case described below, so check the project before exporting the variable, especially in a shell you also use for other clusters.
-
-Switching an existing cluster to a dedicated token takes effect on the next `create`, which overwrites the token file on every node and restarts the firewall there: the masters, the cloud workers and the external nodes, and also the autoscaled nodes that already exist, through the firewall step that `create` runs on all nodes whatever `synchronise_autoscaled_nodes` says. That step gives each node 30 seconds; a node it cannot reach keeps the old file, and `create` names it and asks for another run. Autoscaled nodes created later get the new token from the autoscaler's updated cloud-init. The read-write token has been on every node until then, and it stays in the user data of the servers created with it, so rotate it in the Hetzner Console afterwards.
-
-hetzner-k3s no longer embeds the token in `/usr/local/bin/firewall.sh`, which is world readable. It writes it to `/etc/hetzner-k3s/hetzner-ips-token` with mode `0600` instead, before the script, in both the cloud-init and the SSH deploy paths.
-
-When the setting is absent the main `hetzner_token` is written to that file, so existing clusters need no change. Clusters that never had a token file because their nodes are older pick it up on the next `create`, which re-deploys the firewall files before restarting the service.
-
-If the token file is missing or empty the firewall skips the lookup and keeps using the last known addresses, so a half-applied deploy does not open or close anything by itself.
+The local firewall needs no Hetzner token on the nodes: the publisher on the masters uses the `hcloud` Secret, which the cloud controller manager, the CSI driver and the autoscaler already use. `hetzner_ips_token` and `HETZNER_IPS_TOKEN` are still accepted and ignored, and `create` says that the token can be revoked. A node upgraded from an older version has its `/etc/hetzner-k3s/hetzner-ips-token` file removed on the next `create`, but its cloud-init user data still holds the token it was created with, so revoke that token in the Hetzner Console after the upgrade.
 
 #### High Availability Setup
 For production large clusters, consider:
 
-1. **Multiple IP Query Servers**: Set up 2-3 instances behind a load balancer for better availability
-2. **External Datastore**: Use PostgreSQL instead of etcd for better scalability
-3. **Distributed Master Nodes**: Place masters in different locations
+1. **External Datastore**: Use PostgreSQL instead of etcd for better scalability
+2. **Distributed Master Nodes**: Place masters in different locations
 4. **Multiple Node Pools**: Different instance types for different workloads
 
 ## Cluster Sizing Guidelines
@@ -280,7 +250,7 @@ worker_node_pools:
 ### Large Production Clusters (50-200+ nodes)
 Use the large cluster configuration shown above with:
 - Multiple node pools for different workloads
-- Custom firewall and IP query server
+- The local firewall (`use_local_firewall: true`)
 - Larger instance types for masters
 - External datastore if needed
 

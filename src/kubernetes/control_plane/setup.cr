@@ -39,7 +39,7 @@ class Kubernetes::ControlPlane::Setup
 
   private def set_up_first_master(first_master : Hetzner::Instance, masters : Array(Hetzner::Instance), load_balancer)
     wait_for_cloud_init(first_master)
-    local_firewall_setup.deploy(first_master)
+    local_firewall_setup.deploy(first_master, masters, load_balancer, master: true)
     install_script = @master_generator.generate_script(first_master, masters, first_master, load_balancer, @kubeconfig_manager)
     output = deploy_to_instance(first_master, install_script)
 
@@ -81,7 +81,7 @@ class Kubernetes::ControlPlane::Setup
 
   private def deploy_to_master(instance : Hetzner::Instance, masters : Array(Hetzner::Instance), first_master : Hetzner::Instance, load_balancer)
     wait_for_cloud_init(instance)
-    local_firewall_setup.deploy(instance)
+    local_firewall_setup.deploy(instance, masters, load_balancer, master: true)
     script = @master_generator.generate_script(instance, masters, first_master, load_balancer, @kubeconfig_manager)
     deploy_to_instance(instance, script)
   end

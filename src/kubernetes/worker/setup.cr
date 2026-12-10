@@ -77,7 +77,7 @@ class Kubernetes::Worker::Setup
 
   private def deploy_to_worker(instance : Hetzner::Instance, pool, masters, first_master)
     wait_for_cloud_init(instance)
-    local_firewall_setup.deploy(instance)
+    local_firewall_setup.deploy(instance, masters)
     script = @worker_generator.generate_script(masters, first_master, pool)
     deploy_to_instance(instance, script)
   end

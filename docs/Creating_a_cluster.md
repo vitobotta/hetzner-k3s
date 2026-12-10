@@ -67,12 +67,12 @@ networking:
     #       - 203.0.113.0/24
   # node_port_firewall_enabled: true # optional: set false to disable NodePort firewall rules (TCP/UDP)
   # node_port_range: "30000-32767" # optional: NodePort range to open on firewalls (TCP/UDP)
+  # restrict_metadata_service: true # keep pods away from the Hetzner metadata service, see below
   public_network:
     ipv4: true
     ipv6: true
-    # hetzner_ips_query_server_url: https://.. # for large clusters, see https://github.com/vitobotta/hetzner-k3s/blob/main/docs/Recommendations.md
-    # hetzner_ips_token: "" # optional read-only token for the local firewall, can also come from HETZNER_IPS_TOKEN, see the recommendations page
     # use_local_firewall: false # for large clusters, see https://github.com/vitobotta/hetzner-k3s/blob/main/docs/Recommendations.md
+    # additional_trusted_networks: [] # IPv4 addresses or networks the local firewall trusts like nodes of the cluster
     # use_hetzner_firewall: true # Hetzner Cloud firewall, attached by label selector. Set false to create none.
   private_network:
     enabled: true
@@ -270,7 +270,7 @@ The file can hold these keys. Any other key in it is ignored, so a `.env` shared
 | `HCLOUD_TOKEN` | `hetzner_token` |
 | `ROBOT_USER`, `ROBOT_PASSWORD` | `external.robot_user`, `external.robot_password` |
 | `TAILSCALE_AUTH_KEY` | `networking.tailscale.auth_key` |
-| `HETZNER_IPS_TOKEN` | `networking.public_network.hetzner_ips_token` |
+| `HETZNER_IPS_TOKEN` | `networking.public_network.hetzner_ips_token`, no longer used: read only to tell you the token can be revoked |
 | `ETCD_S3_ENDPOINT`, `ETCD_S3_REGION`, `ETCD_S3_BUCKET`, `ETCD_S3_ACCESS_KEY`, `ETCD_S3_SECRET_KEY` | the matching `s3_*` keys under `datastore.etcd` |
 
 ```bash
@@ -305,6 +305,26 @@ networking:
 ```
 
 With both settings off the nodes have no filtering at all, so anything reachable on a public address is open. Combine it with `use_local_firewall: true` if you want filtering without consuming the Hetzner quota, which works only without a private network: the local firewall is never installed when `private_network.enabled` is true, whatever `use_local_firewall` says. In that case the Hetzner firewall is the only one the tool offers, `create` says so, and it creates the Hetzner firewall unless `use_hetzner_firewall` is false. `delete` removes the Hetzner firewall, except on a cluster without a private network that uses the local firewall: a Hetzner firewall left over from before that switch stays in the project.
+
+### The Hetzner metadata service
+
+Every Hetzner Cloud server can ask `http://169.254.169.254` about itself without any credential. One of the answers, `/hetzner/v1/userdata`, is the cloud-init user data the server was created with, and it stays available for as long as the server exists. For the nodes hetzner-k3s creates, autoscaled ones above all, that user data holds secrets: the k3s token that lets a server join the cluster, the private registry credentials if you set any, and the Tailscale auth key if you use Tailscale. Versions up to v2.24.0 also put a Hetzner API token there on clusters with the local firewall.
+
+hetzner-k3s therefore keeps pods away from the metadata service by default (`networking.restrict_metadata_service: true`):
+
+- With Cilium, two `CiliumClusterwideNetworkPolicy` objects deny egress to `169.254.169.254/32` and nothing else. `enableDefaultDeny` is off in them, so every other connection of the selected pods is unaffected. Pods in `kube-system` labelled `app.kubernetes.io/name: hcloud-csi` are exempt, because the Hetzner CSI driver reads the server ID from the metadata service at start. The policies need Cilium 1.16 or newer, and `create` stops on an older `chart_version`.
+- With Flannel, a small service on each node (`hetzner-k3s-metadata-guard`) drops traffic from the pod network to that address, except from the hcloud-csi pods scheduled on the same node.
+- With a CNI you install yourself (`networking.cni.enabled: false`) hetzner-k3s cannot do either, and pods keep their access: block `169.254.169.254/32` for them with that CNI's network policies. `create` prints a line saying so.
+- On every node, processes that do not run as root are rejected too. That covers pods on the host network that run as a non-root user, and local users of the node. The one such pod hetzner-k3s installs that used the metadata service is the cloud controller manager on a cluster with a private network, which asked whether its server is attached to the network: hetzner-k3s turns that check off with `HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK`. Set the same variable on a cloud controller manager you install yourself.
+
+Root on the node, cloud-init and k3s keep their access. A pod of yours that reads the metadata service (for its server ID or location) stops getting answers: read the same information from its Node object (`.spec.providerID`, `topology.kubernetes.io/zone`, `node.kubernetes.io/instance-type`), or turn the restriction off:
+
+```yaml
+networking:
+  restrict_metadata_service: false
+```
+
+The next `create` then removes the policies and the node service. The node service is installed and removed by the install scripts, so it reaches the masters and cloud workers on every `create`, autoscaled nodes as they are created or with `synchronise_autoscaled_nodes: true`, and external nodes only as they are initialized: `create` skips an external node that is already set up.
 
 ### IPv6 instead of a public IPv4
 
@@ -802,8 +822,7 @@ External node pools require the following cluster-wide settings:
 
 - `networking.private_network.enabled: false` and `networking.public_network.use_local_firewall: true` — external nodes use the public network and the local firewall is deployed to each external node via SSH.
 - Or `networking.private_network.enabled: true` and `networking.private_network.external_routing: true` — external nodes use your own VPN/routing connectivity to reach the private network.
-- `networking.public_network.hetzner_ips_query_server_url` must be set when using the public-network/local-firewall mode (required by the local firewall to fetch Hetzner node IPs).
-- `networking.public_network.hetzner_ips_token`, when set, must not be empty unless `HETZNER_IPS_TOKEN` supplies the token. Leave the key out to fall back to `hetzner_token`.
+- In the public-network/local-firewall mode the nodes read the cluster's addresses from a ConfigMap the masters publish, so no IP query server is needed. `hetzner_ips_query_server_url` and `hetzner_ips_token` are accepted and ignored, and `create` prints a line saying they can go.
 
 #### Externally routed private networks
 
@@ -841,7 +860,7 @@ You are responsible for the routed network and its firewall rules:
 - Permit the selected CNI transport between nodes: Flannel VXLAN and Cilium VXLAN normally use UDP 8472; Cilium Geneve uses UDP 6081. Encryption changes the requirements (for example, Flannel WireGuard IPv4 UDP 51820 and Cilium WireGuard UDP 51871). Check the documentation for your configured CNI/version and IPv6 settings.
 - With an encapsulated CNI, the underlay must route the node/tunnel-endpoint addresses; it does not need direct routes for every pod CIDR. Native/direct-routing configurations also require bidirectional pod-CIDR routing between the external nodes and the cloud network.
 - Account for VPN plus CNI encapsulation overhead when configuring MTU, and permit any ICMP/health traffic required for path-MTU discovery and CNI health checks.
-- **hetzner-k3s does not deploy its managed local firewall in private-network mode**, even if `use_local_firewall` is set. Supply the required protection on your routers and/or nodes. The public-network IP-query service is not required in routing mode.
+- **hetzner-k3s does not deploy its managed local firewall in private-network mode**, even if `use_local_firewall` is set. Supply the required protection on your routers and/or nodes.
 
 Node addresses and interface flags are set at installation time. Changing `external_routing`, `host` or `ip` does not migrate an installed node: `create` skips k3s installation on initialized external workers. Plan a controlled drain and node recreation/reinstallation when changing these settings. Updating the CLI alone does not rewrite existing nodes. Do not switch an existing cluster between public and private addressing by simply toggling this flag.
 

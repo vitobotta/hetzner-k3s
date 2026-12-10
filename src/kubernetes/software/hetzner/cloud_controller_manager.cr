@@ -22,10 +22,13 @@ class Kubernetes::Software::Hetzner::CloudControllerManager
   end
 
   private def build_manifest_content : String
-    manifest_url = resolve_manifest_url
-    raw_manifest = fetch_manifest(manifest_url)
+    patch_manifest(fetch_manifest(resolve_manifest_url))
+  end
+
+  def patch_manifest(raw_manifest : String) : String
     manifest = patch_cluster_cidr(raw_manifest)
-    patch_robot_enabled(manifest)
+    manifest = patch_robot_enabled(manifest)
+    patch_network_attached_check(manifest)
   end
 
   private def resolve_manifest_url : String
@@ -55,19 +58,41 @@ class Kubernetes::Software::Hetzner::CloudControllerManager
     return manifest unless settings.external_robot_node_pools?
     return manifest if manifest.includes?("name: ROBOT_ENABLED")
 
-    manifest_lines = manifest.lines(chomp: false)
-    robot_user_line_index = manifest_lines.index { |line| line.match(/^[ \t]*-[ \t]+name:[ \t]+ROBOT_USER[ \t]*$/) }
+    patched = insert_env_after(manifest, "ROBOT_USER", "ROBOT_ENABLED", "true")
 
-    unless robot_user_line_index
+    unless patched
       log_line "Failed to enable Robot support in the Hetzner Cloud Controller Manager manifest. The manifest must expose ROBOT_USER from the hcloud secret.", log_prefix: default_log_prefix
       exit 1
     end
 
-    item_indent = leading_whitespace(manifest_lines[robot_user_line_index])
-    insertion_index = env_item_end_index(manifest_lines, robot_user_line_index, item_indent.size)
+    patched
+  end
 
-    manifest_lines.insert(insertion_index, "#{item_indent}- name: ROBOT_ENABLED\n")
-    manifest_lines.insert(insertion_index + 1, "#{item_indent}  value: \"true\"\n")
+  # With a private network the CCM asks the metadata service at start whether its server is
+  # attached to that network, and exits when the request fails. It runs on the host network as a
+  # non-root user, which the metadata guard rejects, so the check is turned off while the
+  # restriction is on. It is a sanity check of the configuration only: the CCM reads nothing else
+  # from the metadata service.
+  private def patch_network_attached_check(manifest : String) : String
+    return manifest unless settings.networking.private_network.enabled && settings.networking.restrict_metadata_service
+    return manifest if manifest.includes?("name: HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK")
+
+    # Without HCLOUD_NETWORK the CCM does not make the check at all.
+    insert_env_after(manifest, "HCLOUD_NETWORK", "HCLOUD_NETWORK_DISABLE_ATTACHED_CHECK", "true") || manifest
+  end
+
+  # Inserts an env item right after the one named `anchor`, at the same indentation. Nil when the
+  # manifest has no such item.
+  private def insert_env_after(manifest : String, anchor : String, name : String, value : String) : String?
+    manifest_lines = manifest.lines(chomp: false)
+    anchor_index = manifest_lines.index { |line| line.match(/^[ \t]*-[ \t]+name:[ \t]+#{Regex.escape(anchor)}[ \t]*$/) }
+    return nil unless anchor_index
+
+    item_indent = leading_whitespace(manifest_lines[anchor_index])
+    insertion_index = env_item_end_index(manifest_lines, anchor_index, item_indent.size)
+
+    manifest_lines.insert(insertion_index, "#{item_indent}- name: #{name}\n")
+    manifest_lines.insert(insertion_index + 1, "#{item_indent}  value: \"#{value}\"\n")
     manifest_lines.join
   end
 

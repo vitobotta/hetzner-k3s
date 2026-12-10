@@ -132,6 +132,8 @@ module RoutingSpec
         .gsub("/etc/rancher/k3s", "#{directory}/k3s")
         .gsub("/etc/systemd/system/k3s-agent.service", "#{directory}/k3s-agent.service")
         .gsub("/var/log/hetzner-k3s.log", "#{directory}/install.log")
+        .gsub("/usr/local/bin/hetzner-k3s-metadata-guard", "#{directory}/metadata-guard")
+        .gsub("/etc/systemd/system/hetzner-k3s-metadata-guard.service", "#{directory}/metadata-guard.service")
       Dir.mkdir("#{directory}/k3s")
       Dir.mkdir_p("#{directory}/k3s-var/agent/etc/containerd")
       File.write("#{directory}/k3s-var/agent/etc/containerd/config.toml.tmpl", containerd_template) if containerd_template

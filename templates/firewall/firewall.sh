@@ -8,10 +8,22 @@ trap 'log "ERROR: Command failed at line $LINENO: $BASH_COMMAND"; exit 1' ERR
 # Handles initial setup, ongoing updates, and restoration on boot
 # =============================================================================
 
-readonly HETZNER_TOKEN_FILE="/etc/hetzner-k3s/hetzner-ips-token"
+# No Hetzner token is needed on the node. The masters build the list of node addresses from the
+# Hetzner API with the token the cluster already holds (the hcloud Secret) and publish it in the
+# ConfigMap below; every node reads it with its own kubelet credential, which RBAC allows for this
+# one object only. A file left by an older version that sent a token to an IP query server is
+# removed.
+readonly LEGACY_TOKEN_FILE="/etc/hetzner-k3s/hetzner-ips-token"
+readonly NODE_IPS_CONFIGMAP="hetzner-k3s-node-ips"
+readonly NODE_IPS_NAMESPACE="kube-system"
+readonly KUBELET_KUBECONFIG="/var/lib/rancher/k3s/agent/kubelet.kubeconfig"
+readonly K3S_BIN="/usr/local/bin/k3s"
+# Written by hetzner-k3s: the masters, the API load balancer and any extra trusted networks. These
+# are always allowed, so the masters can reach each other and a new node can reach the masters
+# before any list has been published.
+readonly STATIC_NODE_IPS_FILE="/etc/hetzner-k3s/static-node-ips"
 
 # Configuration (injected via Crinja templating)
-readonly HETZNER_IPS_URL="{{ hetzner_ips_query_server_url }}/ips"
 readonly SSH_PORT="{{ ssh_port }}"
 readonly CLUSTER_CIDR="{{ cluster_cidr }}"
 readonly SERVICE_CIDR="{{ service_cidr }}"
@@ -26,16 +38,13 @@ readonly IPSET_API="allowed_networks_k8s_api"
 readonly IPSET_TYPE="hash:net"
 readonly IPSET_EXTERNAL_NODES="external_nodes"
 readonly API_PORT=6443
-readonly POLL_INTERVAL=30
+readonly POLL_INTERVAL=10
 readonly API_TIMEOUT=10
-readonly API_RETRIES=3
-readonly API_RETRY_DELAY=5
 
 readonly SSH_NETWORKS_FILE="/etc/allowed-networks-ssh.conf"
 readonly API_NETWORKS_FILE="/etc/allowed-networks-kubernetes-api.conf"
 readonly IPTABLES_RULES_FILE="/etc/iptables/rules.v4"
 readonly IPSET_RULES_FILE="/etc/iptables/ipsets.v4"
-readonly LAST_IPS_FILE="/tmp/last_node_ips.txt"
 
 # =============================================================================
 # Utility Functions
@@ -45,15 +54,9 @@ log() {
     echo "$*"
 }
 
-# The token lives in a 0600 file so it is not world readable inside this script. It may be a
-# read-only token: the only call made with it is the node IP lookup.
-read_hetzner_token() {
-    if [ -r "$HETZNER_TOKEN_FILE" ]; then
-        cat "$HETZNER_TOKEN_FILE"
-    fi
+remove_legacy_token() {
+    rm -f "$LEGACY_TOKEN_FILE" /tmp/last_node_ips.txt
 }
-
-HETZNER_TOKEN=$(read_hetzner_token)
 
 validate_ip_network() {
     [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$ ]]
@@ -115,9 +118,16 @@ disable_ufw() {
 # IPSet Management
 # =============================================================================
 
+# By name: `ipset list -n | grep -q` reports a set as missing when grep exits at the first match
+# while ipset is still writing, which happens on hosts with many sets (the network policy
+# controller of k3s keeps several per NetworkPolicy) and fails the pipeline under pipefail.
+ipset_exists() {
+    ipset list -n "$1" >/dev/null 2>&1
+}
+
 create_ipset_if_missing() {
     local name=$1
-    if ! ipset list -n 2>/dev/null | grep -q "^${name}$"; then
+    if ! ipset_exists "$name"; then
         ipset create "$name" "$IPSET_TYPE" hashsize 4096
         log "Created ipset: $name"
     fi
@@ -129,7 +139,7 @@ update_ipset() {
     local temp_name="${name}_temp"
 
     local current=""
-    if ipset list -n 2>/dev/null | grep -q "^${name}$"; then
+    if ipset_exists "$name"; then
         current=$(ipset list "$name" 2>/dev/null | sed -n '/^Members:/,$p' | tail -n +2 | normalise_networks || echo "")
     fi
 
@@ -155,7 +165,7 @@ update_ipset() {
     done <<< "$new"
 
     # Swap or rename
-    if ipset list -n 2>/dev/null | grep -q "^${name}$"; then
+    if ipset_exists "$name"; then
         ipset swap "$temp_name" "$name"
         ipset destroy "$temp_name" 2>/dev/null || true
     else
@@ -165,14 +175,21 @@ update_ipset() {
     log "Updated ipset '$name': $count entries"
 }
 
+# Only the sets this script owns. A full save would also hold the sets of the network policy
+# controller, and restoring those with -exist would merge stale pod addresses back into them.
 save_ipsets() {
     mkdir -p "$(dirname "$IPSET_RULES_FILE")"
-    ipset save > "$IPSET_RULES_FILE"
+    local name
+    for name in "$IPSET_NODES" "$IPSET_SSH" "$IPSET_API" "$IPSET_EXTERNAL_NODES"; do
+        ipset save "$name" 2>/dev/null
+    done > "$IPSET_RULES_FILE"
 }
 
 restore_ipsets() {
     if [ -f "$IPSET_RULES_FILE" ]; then
-        ipset restore -f "$IPSET_RULES_FILE" 2>/dev/null || true
+        # -exist: the sets are created empty before this runs, and without it the first "create"
+        # line fails and nothing after it is restored, the saved node list included.
+        ipset restore -exist -f "$IPSET_RULES_FILE" 2>/dev/null || true
         log "Restored ipsets from $IPSET_RULES_FILE"
     fi
 }
@@ -218,7 +235,10 @@ setup_iptables() {
 save_iptables() {
     mkdir -p "$(dirname "$IPTABLES_RULES_FILE")"
     iptables -P INPUT DROP 2>/dev/null || true
-    iptables-save | grep -v -E 'KUBE-|FLANNEL-|CNI-' > "$IPTABLES_RULES_FILE"
+    # The filter table only, which is all this script writes to, and without the metadata guard's
+    # OUTPUT entry: the guard owns its rules, and a restored copy would bring back stale pod
+    # addresses, or rules the guard was told to remove.
+    iptables-save -t filter | grep -v -E 'KUBE-|FLANNEL-|CNI-|-d 169\.254\.169\.254/32 -m owner' > "$IPTABLES_RULES_FILE"
 }
 
 restore_iptables() {
@@ -243,42 +263,49 @@ restore_iptables() {
 }
 
 # =============================================================================
-# Hetzner API
+# Node addresses
 # =============================================================================
 
-fetch_node_ips() {
-    local attempt=0
+# The published list, one address per line, or nothing at all when it cannot be read: before k3s
+# runs on this node, while the API server is unreachable, or before the first list is published.
+# Only the kubelet's own credential is used, and its client key never leaves the node.
+fetch_published_node_ips() {
+    [ -x "$K3S_BIN" ] || return 1
+    [ -r "$KUBELET_KUBECONFIG" ] || return 1
 
-    # Without a token the lookup cannot succeed; go straight to the cached addresses.
-    if [ -z "$HETZNER_TOKEN" ]; then
-        [ -f "$LAST_IPS_FILE" ] && cat "$LAST_IPS_FILE"
-        return 1
+    "$K3S_BIN" kubectl --kubeconfig "$KUBELET_KUBECONFIG" --request-timeout="${API_TIMEOUT}s" \
+        -n "$NODE_IPS_NAMESPACE" get configmap "$NODE_IPS_CONFIGMAP" \
+        -o jsonpath='{.data.ips}' 2>/dev/null
+}
+
+read_static_node_ips() {
+    if [ -f "$STATIC_NODE_IPS_FILE" ]; then
+        normalise_networks < "$STATIC_NODE_IPS_FILE"
     fi
+}
 
-    while [ $attempt -lt $API_RETRIES ]; do
-        local response
-        response=$(curl -sf -m "$API_TIMEOUT" -H "Hetzner-Token: $HETZNER_TOKEN" "$HETZNER_IPS_URL" 2>/dev/null) || true
-
-        if [ -n "$response" ] && echo "$response" | jq -e . >/dev/null 2>&1; then
-            local ips
-            ips=$(echo "$response" | jq -r '.[]' 2>/dev/null)
-            if [ -n "$ips" ]; then
-                echo "$ips"
-                return 0
-            fi
-        fi
-
-        ((attempt++))
-        if [ $attempt -lt $API_RETRIES ]; then
-            sleep $API_RETRY_DELAY
-        fi
-    done
-
-    # Fall back to cached IPs
-    if [ -f "$LAST_IPS_FILE" ]; then
-        cat "$LAST_IPS_FILE"
+current_ipset_members() {
+    local name=$1
+    if ipset_exists "$name"; then
+        ipset list "$name" 2>/dev/null | sed -n '/^Members:/,$p' | tail -n +2 | normalise_networks || true
     fi
-    return 1
+}
+
+# What the nodes ipset should hold. With a published list it is that list plus the static
+# addresses. Without one, the current members are kept and the static addresses added: a list that
+# cannot be read must never remove a node, and an empty set would cut this node off the cluster.
+desired_node_ips() {
+    local published
+    published=$(fetch_published_node_ips | normalise_networks || true)
+
+    local static
+    static=$(read_static_node_ips)
+
+    if [ -n "$published" ]; then
+        printf '%s\n%s\n' "$published" "$static" | normalise_networks
+    else
+        printf '%s\n%s\n' "$(current_ipset_members "$IPSET_NODES")" "$static" | normalise_networks
+    fi
 }
 
 # =============================================================================
@@ -306,12 +333,8 @@ populate_ssh_ipset() {
 }
 
 update_ipsets() {
-    # Fetch node IPs from Hetzner API
     local node_ips
-    node_ips=$(fetch_node_ips)
-    if [ -n "$node_ips" ]; then
-        echo "$node_ips" > "$LAST_IPS_FILE"
-    fi
+    node_ips=$(desired_node_ips)
 
     # Read allowed networks from config files
     local ssh_networks
@@ -319,7 +342,10 @@ update_ipsets() {
     local api_networks
     api_networks=$(read_networks_file "$API_NETWORKS_FILE")
 
-    update_ipset "$IPSET_NODES" "$node_ips"
+    # Belt and braces: desired_node_ips never shrinks to nothing, and neither does this.
+    if [ -n "$node_ips" ]; then
+        update_ipset "$IPSET_NODES" "$node_ips"
+    fi
     update_ipset "$IPSET_SSH" "$ssh_networks"
     update_ipset "$IPSET_API" "$api_networks"
 
@@ -367,6 +393,8 @@ initial_setup() {
 # =============================================================================
 
 main() {
+    remove_legacy_token
+
     case "${1:-}" in
         setup)
             initial_setup

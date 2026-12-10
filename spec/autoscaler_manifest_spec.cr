@@ -56,7 +56,8 @@ describe "the bundled Cluster Autoscaler manifest" do
     manifest = built(autoscaler_yaml)
 
     manifest.should contain("ssl-certs")
-    manifest.should contain("cluster-autoscaler-config")
+    manifest.should contain("secretName: cluster-autoscaler-config")
+    manifest.should_not contain("configMap:")
   end
 
   it "is replaced by a configured manifest_url" do

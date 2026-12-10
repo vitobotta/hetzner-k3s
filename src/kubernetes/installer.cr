@@ -7,6 +7,7 @@ require "../util/ssh"
 require "./cli_version_record"
 require "./control_plane/setup"
 require "./kubeconfig_manager"
+require "./local_firewall/node_ips_reader"
 require "./local_firewall/setup"
 require "./script/master_generator"
 require "./script/worker_generator"
@@ -69,9 +70,7 @@ class Kubernetes::Installer
     # The first point where the API server is known to answer, and before any addon is applied.
     Kubernetes::CliVersionRecord.new(@configuration).record_version
 
-    @local_firewall_setup.deploy_to_all_nodes(first_master, @masters)
-
-    @software_installer.install_all(@first_master_instance, @masters, ssh, autoscaling_worker_node_pools)
+    set_up_firewall_and_software
 
     @external_worker_setup.set_up_external_workers(@masters, first_master) if has_external_workers?
 
@@ -85,6 +84,20 @@ class Kubernetes::Installer
     @software_installer.validate_cni_connectivity_if_needed
 
     switch_to_context(default_context)
+  end
+
+  # The nodes may read the address list before any of them runs the firewall that reads it, and
+  # the workers wait for the first list after the addons (the publisher needs the hcloud Secret).
+  private def set_up_firewall_and_software
+    node_ips_reader.apply
+    local_firewall_setup.deploy_to_all_nodes(first_master, @masters)
+
+    software_installer.install_all(@first_master_instance, @masters, ssh, autoscaling_worker_node_pools)
+    node_ips_reader.wait_for_list
+  end
+
+  private def node_ips_reader : Kubernetes::LocalFirewall::NodeIpsReader
+    Kubernetes::LocalFirewall::NodeIpsReader.new(@configuration, settings)
   end
 
   private def synchronise_autoscaled_nodes

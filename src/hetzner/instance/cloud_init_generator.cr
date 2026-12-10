@@ -24,7 +24,8 @@ class Hetzner::Instance::CloudInitGenerator
     @additional_pre_k3s_commands : Array(String),
     @additional_post_k3s_commands : Array(String),
     @init_commands : Array(String),
-    @grow_root_partition_automatically : Bool
+    @grow_root_partition_automatically : Bool,
+    @static_node_ips : Array(String) = [] of String
   )
   end
 
@@ -64,9 +65,11 @@ class Hetzner::Instance::CloudInitGenerator
     format_file_content(@settings.networking.allowed_networks.api.join("\n"))
   end
 
-  # A read-only token is enough for the node IP lookup; the main token is the fallback.
-  private def ips_token_content
-    format_file_content(@settings.networking.public_network.hetzner_ips_token.presence || @settings.hetzner_token)
+  # The masters (and any extra trusted networks), which the local firewall allows before the
+  # published node list can be read. Known for the autoscaler's nodes; the servers `create` makes
+  # get the file over SSH before k3s is installed on them.
+  private def static_node_ips_content
+    format_file_content(@static_node_ips.join("\n"))
   end
 
   private def allowed_ssh_networks_config
@@ -75,13 +78,12 @@ class Hetzner::Instance::CloudInitGenerator
 
   private def firewall_script
     script = Crinja.render(FIREWALL_SCRIPT, {
-      hetzner_ips_query_server_url: @settings.networking.public_network.hetzner_ips_query_server_url,
-      ssh_port:                     @settings.networking.ssh.port,
-      cluster_cidr:                 @settings.networking.cluster_cidr,
-      service_cidr:                 @settings.networking.service_cidr,
-      node_port_range_iptables:     @settings.networking.node_port_range_iptables,
-      node_port_firewall_enabled:   @settings.networking.node_port_firewall_enabled,
-      external_node_ips:            external_node_ips,
+      ssh_port:                   @settings.networking.ssh.port,
+      cluster_cidr:               @settings.networking.cluster_cidr,
+      service_cidr:               @settings.networking.service_cidr,
+      node_port_range_iptables:   @settings.networking.node_port_range_iptables,
+      node_port_firewall_enabled: @settings.networking.node_port_firewall_enabled,
+      external_node_ips:          external_node_ips,
     })
     format_file_content(script)
   end
@@ -110,9 +112,9 @@ class Hetzner::Instance::CloudInitGenerator
     return "" unless @settings.networking.local_firewall_in_effect?
 
     <<-YAML
-    - content: #{ips_token_content}
-      path: /etc/hetzner-k3s/hetzner-ips-token
-      permissions: '0600'
+    - content: #{static_node_ips_content}
+      path: /etc/hetzner-k3s/static-node-ips
+      permissions: '0644'
       encoding: gzip+base64
     - content: #{allowed_kubernetes_api_networks_config}
       path: /etc/allowed-networks-kubernetes-api.conf

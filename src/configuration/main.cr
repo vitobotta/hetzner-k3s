@@ -37,15 +37,35 @@ class Configuration::Main
     "HCLOUD_TOKEN is set and differs from hetzner_token in the configuration file, using the one from HCLOUD_TOKEN"
   end
 
-  # The read-only token is the one secret hetzner-k3s never uses itself, so a value still exported
-  # for another project fails nothing and reaches every node. Without this line nothing in the output
-  # says the variable is in use. `.env` has its own "Read ... from" line. Never prints the value.
-  def ips_token_source_notice : String?
-    return nil unless networking.local_firewall_in_effect?
-    return nil unless networking.public_network.hetzner_ips_token_from_config.to_s.blank?
-    return nil unless Configuration::SecretEnvironment.from_environment("HETZNER_IPS_TOKEN")
+  # The local firewall no longer asks an IP query server for the node addresses, so neither the
+  # server's URL nor the token it was sent is used. Both are still accepted, so a configuration that
+  # has them keeps working; these lines say they can go, and that a read-only token made for the
+  # query server can be revoked. Never prints a value.
+  def legacy_firewall_notices : Array(String)
+    public_network = networking.public_network
+    notices = [] of String
 
-    "The local firewall uses the read-only token from the HETZNER_IPS_TOKEN environment variable"
+    unless public_network.hetzner_ips_query_server_url.to_s.blank?
+      notices << "networking.public_network.hetzner_ips_query_server_url is no longer used: the masters publish the node addresses inside the cluster. Remove it, and retire the IP query server once no cluster uses it"
+    end
+
+    # The variable alone may be exported for another project, so it only counts where the old
+    # firewall would have used it.
+    if !public_network.hetzner_ips_token_from_config.nil? || (networking.local_firewall_in_effect? && public_network.hetzner_ips_token)
+      notices << "networking.public_network.hetzner_ips_token (or HETZNER_IPS_TOKEN) is no longer used and no Hetzner token is written to the nodes any more. Remove it and revoke that token in the Hetzner Console"
+    end
+
+    notices
+  end
+
+  # With a CNI the user installs, hetzner-k3s has no way to keep pods away from the metadata service:
+  # the guard filters pod traffic for Flannel and the policies are for Cilium. Only the host part is
+  # in place, which the default of restrict_metadata_service: true does not make obvious.
+  def metadata_service_notice : String?
+    return nil unless networking.restrict_metadata_service
+    return nil if networking.cni.enabled?
+
+    "networking.cni.enabled is false, so pods can still reach the Hetzner metadata service (169.254.169.254), which serves each node's cloud-init user data. hetzner-k3s blocks it only for non-root processes on the nodes: block 169.254.169.254/32 for pods with your CNI's network policies"
   end
 
   # One line for each key read from `.env` that a higher source shadows, naming the source in use.

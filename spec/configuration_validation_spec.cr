@@ -351,29 +351,44 @@ describe Configuration::Validators::NodePoolConfig::Location do
 end
 
 describe Configuration::Validators::NetworkingConfig::PublicNetwork do
-  it "wants an IP query server when the local firewall is in effect" do
-    ["", "   "].each do |url|
-      yaml = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: \"#{url}\"")
-      settings = Configuration::Main.from_yaml(yaml)
-      errors = [] of String
-
-      Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
-
-      errors.join.should contain("networking.public_network.hetzner_ips_query_server_url must be set when the private network is disabled")
-    end
-  end
-
-  # Without a scheme too: the firewall script gives the value to curl, which takes a bare host.
-  it "accepts one, with or without a scheme, and asks for none with a private network" do
-    with_scheme = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: https://ips.example.com")
-    bare = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: ips.example.com:8080")
-    [with_scheme, bare, RoutingSpec.config(true)].each do |config|
+  # The local firewall no longer asks a server for the node addresses, so the URL is optional and
+  # an existing one is accepted (the loader says it can go).
+  it "no longer wants an IP query server, and still accepts one" do
+    with_url = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    hetzner_ips_query_server_url: https://ips.example.com")
+    [RoutingSpec.config(false), with_url, RoutingSpec.config(true)].each do |config|
       settings = Configuration::Main.from_yaml(config)
       errors = [] of String
 
       Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
 
       errors.should be_empty
+    end
+  end
+
+  it "accepts IPv4 addresses and networks as additional trusted networks" do
+    yaml = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    additional_trusted_networks: [\"203.0.113.7\", \"198.51.100.0/24\"]")
+    settings = Configuration::Main.from_yaml(yaml)
+    errors = [] of String
+
+    Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
+
+    errors.should be_empty
+    settings.networking.public_network.additional_trusted_networks.should eq(["203.0.113.7", "198.51.100.0/24"])
+  end
+
+  it "rejects additional trusted networks that are invalid, IPv6 or the whole internet" do
+    {
+      "not-a-network" => "is not a valid IPv4 address or network",
+      "2001:db8::/32" => "is not an IPv4 address or network",
+      "0.0.0.0/0"     => "would trust the whole internet",
+    }.each do |cidr, message|
+      yaml = RoutingSpec.config(false).sub("use_local_firewall: true", "use_local_firewall: true\n    additional_trusted_networks: [\"#{cidr}\"]")
+      settings = Configuration::Main.from_yaml(yaml)
+      errors = [] of String
+
+      Configuration::Validators::NetworkingConfig::PublicNetwork.new(errors, settings.networking.public_network, settings).validate
+
+      errors.join.should contain("#{cidr} #{message}")
     end
   end
 end
