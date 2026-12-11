@@ -1,6 +1,7 @@
 require "crest"
 require "json"
 require "semantic_version"
+require "./github_api"
 
 # Asks GitHub for the latest hetzner-k3s release before a command changes anything, and asks
 # whether to go on when a newer one exists. Never blocks a run it cannot complete: an unreachable
@@ -78,12 +79,7 @@ class Hetzner::K3s::UpdateCheck
   end
 
   def self.fetch_latest_release : Release
-    response = Crest.get(
-      LATEST_RELEASE_URL,
-      headers: {"Accept" => "application/vnd.github+json"},
-      connect_timeout: CONNECT_TIMEOUT,
-      read_timeout: READ_TIMEOUT
-    )
+    response = GitHubApi.get(LATEST_RELEASE_URL, CONNECT_TIMEOUT, READ_TIMEOUT)
     json = JSON.parse(response.body)
     tag = json["tag_name"].as_s
     url = json["html_url"]?.try(&.as_s?) || RELEASES_PAGE
@@ -91,6 +87,10 @@ class Hetzner::K3s::UpdateCheck
   end
 
   def self.reason(ex : Exception) : String
+    if rate_limited = GitHubApi.rate_limit_reason(ex)
+      return rate_limited
+    end
+
     line = ex.message.to_s.strip.lines.reject(&.blank?).first? || ex.class.name
     line.size > MAX_REASON ? "#{line[0, MAX_REASON]}..." : line
   end

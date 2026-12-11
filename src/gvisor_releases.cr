@@ -1,6 +1,6 @@
 require "crest"
 require "json"
-require "./k3s"
+require "./github_api"
 require "./update_check"
 require "./configuration/models/addons_config/gvisor"
 
@@ -16,8 +16,11 @@ class GVisorReleases
   READ_TIMEOUT    = 5.seconds
   LOG_PREFIX      = "[gVisor]"
   TAG_FORMAT      = /\Arelease-(\d{8})\.(\d+)\z/
+  CACHE_MAX_AGE   = 1.day
 
   record Release, date : String, point : Int32, published : String do
+    include JSON::Serializable
+
     def build : String
       "#{date}.#{point}"
     end
@@ -25,14 +28,82 @@ class GVisorReleases
 
   alias Fetcher = Proc(Array(Release))
 
+  # The list could not be fetched and there is no cached copy to fall back on. `reason` is the
+  # failure without the sentence around it, for callers that print their own.
+  class Unavailable < Exception
+    getter reason : String
+
+    def initialize(@reason : String)
+      super("Could not fetch the list of gVisor releases from GitHub: #{@reason}")
+    end
+  end
+
   def self.fetch : Array(Release)
-    response = Crest.get(
-      RELEASES_URL,
-      headers: K3s.github_headers(RELEASES_URL),
-      connect_timeout: CONNECT_TIMEOUT,
-      read_timeout: READ_TIMEOUT
-    )
-    parse(response.body)
+    parse(GitHubApi.get(RELEASES_URL, CONNECT_TIMEOUT, READ_TIMEOUT).body)
+  end
+
+  def self.cache_path : String
+    File.join(Path.home.to_s, ".hetzner-k3s", "gvisor-releases.json")
+  end
+
+  # The releases, newest first, cached for a day: `create` asks on every run, and GitHub allows 60
+  # requests an hour per address without a token. gVisor publishes about once a week, so a day old
+  # list misses little. When the refresh fails the cached list is used, however old, with one line
+  # on `output` saying so.
+  def self.available(output : IO = STDERR, fetcher : Fetcher = Fetcher.new { fetch }) : Array(Release)
+    cached = cached_releases
+    return cached if cached && cache_fresh?
+
+    begin
+      releases = fetcher.call
+      raise "GitHub listed no dated gVisor releases" if releases.empty?
+
+      write_cache(releases)
+      releases
+    rescue ex
+      reason = Hetzner::K3s::UpdateCheck.reason(ex)
+      raise Unavailable.new(reason) unless cached
+
+      output.puts "#{LOG_PREFIX} Could not refresh the list of gVisor releases (#{reason}), using the one fetched on #{cache_date}."
+      cached
+    end
+  end
+
+  private def self.cache_fresh? : Bool
+    Time.utc - File.info(cache_path).modification_time <= CACHE_MAX_AGE
+  rescue File::Error
+    false
+  end
+
+  private def self.cache_date : String
+    File.info(cache_path).modification_time.to_local.to_s("%Y-%m-%d")
+  rescue File::Error
+    "an earlier run"
+  end
+
+  # Nil when there is no cache or it cannot be read as a list: an interrupted write must not break
+  # every later run.
+  private def self.cached_releases : Array(Release)?
+    path = cache_path
+    return nil unless File.exists?(path)
+
+    releases = Array(Release).from_json(File.read(path))
+    releases unless releases.empty?
+  rescue JSON::ParseException | File::Error
+    nil
+  end
+
+  # Written next to the cache and renamed over it, so a run that is interrupted, or a second one
+  # reading at the same moment, never sees half a file.
+  private def self.write_cache(releases : Array(Release)) : Nil
+    path = cache_path
+    Dir.mkdir_p(File.dirname(path))
+
+    temporary_path = "#{path}.#{Process.pid}.tmp"
+    File.write(temporary_path, releases.to_json)
+    File.rename(temporary_path, path)
+  rescue File::Error
+    # The list is still good for this run; the next one fetches it again.
   end
 
   # Newest first. Drafts, prereleases and tags that do not name a dated build are left out.
@@ -69,7 +140,8 @@ class GVisorReleases
   end
 
   # Prints one line on `create` when releases newer than the configured one exist. Never stops
-  # the run: an unreachable or rate-limited GitHub prints one line and the run goes on.
+  # the run: an unreachable or rate-limited GitHub prints one line and the run goes on, and a cached
+  # list is used when there is one.
   def self.notify(
     version : String,
     enabled : Bool,
@@ -81,9 +153,9 @@ class GVisorReleases
     return if skip || Hetzner::K3s::UpdateCheck.skipped_by_environment?
 
     releases = begin
-      fetcher.call
-    rescue ex
-      output.puts "#{LOG_PREFIX} Could not check for newer gVisor releases (#{Hetzner::K3s::UpdateCheck.reason(ex)}), continuing"
+      available(output, fetcher)
+    rescue ex : Unavailable
+      output.puts "#{LOG_PREFIX} Could not check for newer gVisor releases (#{ex.reason}), continuing"
       return
     end
 
