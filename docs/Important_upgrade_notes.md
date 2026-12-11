@@ -13,11 +13,19 @@ Any other value is now rejected by `create`.
 
 What the next `create` does on a cluster with `addons.gvisor.enabled: true`:
 
-- Without `version` in the config, nothing changes on nodes that already have runsc: the script sees runsc and skips apt entirely. New nodes, autoscaled ones included once `create` has refreshed the autoscaler's node configuration, get the newest release, so the cluster can run two builds side by side. Set `version: "20261116"` to keep every node on the build the cluster started with.
-- With `version: "20261116.0"`, the masters and cloud workers switch their apt source to the `20261116` channel and find that build already installed, so nothing is upgraded.
+- Without `version` in the config, nothing changes on nodes that already have runsc: the script sees runsc and skips apt entirely. New nodes, autoscaled ones included once `create` has refreshed the autoscaler's node configuration, get the newest release, so the cluster can run two builds side by side.
+- With `version: "20261116.0"`, the masters and cloud workers switch their apt source to the `20261116` channel and find that build already installed, so nothing is upgraded, and they stay on a build without the fixes below.
 - The containerd template does not change, so k3s does not restart on any node.
 
 External nodes that are already initialized are not touched, as before.
+
+**Upgrade runsc on existing nodes.** 20261116.0, the build every node got until now, lacks the systrap fixes that gVisor shipped in [20261130.0](https://github.com/google/gvisor/releases/tag/release-20261130.0) (#18072, #18073 and #18074), which close a reported sandbox escape. This release does not upgrade existing nodes by itself. Either run this on every node, autoscaled and external ones included:
+
+```bash
+hetzner-k3s run --config cluster.yaml --command "sudo apt-get update && sudo apt-get install -y --only-upgrade runsc"
+```
+
+or set `version` to a current release date, such as `"20261207"`, and run `create`, which reaches the masters and cloud workers, and existing autoscaled nodes only with `synchronise_autoscaled_nodes: true`. Then restart the gVisor workloads with `kubectl rollout restart`, because a running pod keeps the build it started with.
 
 ## Node Services Connect to the API Servers Directly - Thursday, December 10, 2026
 
