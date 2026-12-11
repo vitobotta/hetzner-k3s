@@ -147,6 +147,7 @@ Check the [releases page](https://github.com/vitobotta/hetzner-k3s/releases) for
 
 - Without a terminal, for example in CI, the command prints the same notice and continues.
 - If GitHub does not answer within a few seconds, or rate-limits the request, the command prints one line and continues.
+- GitHub allows 60 requests an hour per address without a token, shared by everything on that address that reads its API. hetzner-k3s sends `GITHUB_TOKEN` with the update check, the k3s release list and the gVisor release list if it is set, and the limit is then 5,000; `export GITHUB_TOKEN=$(gh auth token)` uses the token of the GitHub CLI. A used-up limit is reported as such, with the time it resets.
 - `--skip-update-check`, or `HETZNER_K3S_SKIP_UPDATE_CHECK=true` in the environment, skips the check entirely. `--force` does not skip it.
 
 The Homebrew formula is updated shortly after each release, so for a short time Homebrew users can see the notice before `brew upgrade` offers the new version.

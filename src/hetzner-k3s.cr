@@ -194,8 +194,9 @@ module Hetzner::K3s
         ::Hetzner::K3s::CLI.print_banner
 
         if flags.gvisor
+          releases = ::GVisorReleases.available
           puts "Available gVisor releases, newest first. Set addons.gvisor.version to the date; the newest build of that date is installed:"
-          ::GVisorReleases.listing(::GVisorReleases.fetch).each { |line| puts line }
+          ::GVisorReleases.listing(releases).each { |line| puts line }
           puts "Release notes: #{::GVisorReleases::RELEASES_PAGE}"
           return
         end

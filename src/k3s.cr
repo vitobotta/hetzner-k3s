@@ -1,6 +1,7 @@
 require "yaml"
 require "uri"
 require "crest"
+require "./github_api"
 
 module K3s
   # The k3s token could not be read from masters that may well have one.
@@ -47,11 +48,14 @@ module K3s
       write_releases_cache(releases)
       releases
     rescue ex
-      reason = ex.message.to_s.lines.first? || ex.class.name
+      rate_limited = GitHubApi.rate_limit_reason(ex)
+      reason = rate_limited || ex.message.to_s.lines.first? || ex.class.name
 
       if cached
         STDERR.puts "[k3s releases] Could not refresh the list of k3s releases (#{reason}), using the cached one. A release published in the last few days may be missing from it."
         cached
+      elsif rate_limited
+        raise ReleasesUnavailable.new("Could not fetch the list of k3s releases from GitHub: #{reason}.")
       else
         raise ReleasesUnavailable.new("Could not fetch the list of k3s releases from GitHub: #{reason}. GitHub limits anonymous requests per address, so try again later, or set GITHUB_TOKEN.")
       end
@@ -124,17 +128,9 @@ module K3s
   end
 
   # GITHUB_TOKEN, when set, lifts the limit of 60 anonymous requests an hour per address, which
-  # shared CI runners exhaust. It is sent to api.github.com only: the next page comes from a
-  # response header, and a token must not follow a link to another host.
+  # shared CI runners exhaust.
   def self.github_headers(url : String, token : String? = ENV["GITHUB_TOKEN"]?) : Hash(String, String)
-    headers = {"Accept" => "application/vnd.github+json"}
-    token = token.try(&.strip).presence
-
-    if token && URI.parse(url).host == "api.github.com" && url.starts_with?("https://")
-      headers["Authorization"] = "Bearer #{token}"
-    end
-
-    headers
+    GitHubApi.headers(url, token)
   end
 
   private def self.extract_next_github_page_url(link_header : (Array(String) | String | Nil)) : String?

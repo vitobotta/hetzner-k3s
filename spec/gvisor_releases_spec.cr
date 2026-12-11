@@ -1,4 +1,4 @@
-require "spec"
+require "./github_spec_helper"
 require "../src/gvisor_releases"
 
 private GITHUB_BODY = <<-JSON
@@ -17,20 +17,44 @@ private def releases
   GVisorReleases.parse(GITHUB_BODY)
 end
 
-private def notify(version : String, enabled : Bool = true, skip : Bool = false, fail : Bool = false)
-  output = IO::Memory.new
-  calls = 0
-  fetcher = GVisorReleases::Fetcher.new do
-    calls += 1
-    raise IO::TimeoutError.new("Read timed out") if fail
+# A fetcher that counts its calls, and fails with `error` when one is given.
+private class CountingFetcher
+  getter calls = 0
+
+  def initialize(@error : Exception? = nil)
+  end
+
+  def fetcher : GVisorReleases::Fetcher
+    GVisorReleases::Fetcher.new { fetch }
+  end
+
+  private def fetch : Array(GVisorReleases::Release)
+    @calls += 1
+    if error = @error
+      raise error
+    end
     releases
   end
+end
+
+private def notify(version : String, enabled : Bool = true, skip : Bool = false, fail : Bool = false)
+  output = IO::Memory.new
+  counting = CountingFetcher.new(fail ? IO::TimeoutError.new("Read timed out") : nil)
   previous = ENV[Hetzner::K3s::UpdateCheck::SKIP_VARIABLE]?
   ENV.delete(Hetzner::K3s::UpdateCheck::SKIP_VARIABLE)
-  GVisorReleases.notify(version, enabled: enabled, skip: skip, output: output, fetcher: fetcher)
-  {output: output.to_s, calls: calls}
+  GitHubSpec.with_home do
+    GVisorReleases.notify(version, enabled: enabled, skip: skip, output: output, fetcher: counting.fetcher)
+  end
+  {output: output.to_s, calls: counting.calls}
 ensure
   ENV[Hetzner::K3s::UpdateCheck::SKIP_VARIABLE] = previous if previous
+end
+
+private def write_cache(content : String, age : Time::Span = 0.seconds)
+  path = GVisorReleases.cache_path
+  Dir.mkdir_p(File.dirname(path))
+  File.write(path, content)
+  File.utime(Time.utc - age, Time.utc - age, path)
 end
 
 describe GVisorReleases do
@@ -77,14 +101,92 @@ describe GVisorReleases do
 
   it "does not ask GitHub when the update check is skipped through the environment" do
     ENV[Hetzner::K3s::UpdateCheck::SKIP_VARIABLE] = "true"
-    calls = 0
-    GVisorReleases.notify("20261116", enabled: true, output: IO::Memory.new, fetcher: GVisorReleases::Fetcher.new { calls += 1; releases })
-    calls.should eq(0)
+    counting = CountingFetcher.new
+    GVisorReleases.notify("20261116", enabled: true, output: IO::Memory.new, fetcher: counting.fetcher)
+    counting.calls.should eq(0)
   ensure
     ENV.delete(Hetzner::K3s::UpdateCheck::SKIP_VARIABLE)
   end
 
   it "prints one line and carries on when GitHub does not answer" do
     notify("20261116", fail: true)[:output].should eq("[gVisor] Could not check for newer gVisor releases (Read timed out), continuing\n")
+  end
+
+  it "says the rate limit is used up and names GITHUB_TOKEN, instead of a bare 403" do
+    output = IO::Memory.new
+    GitHubSpec.with_home do
+      GVisorReleases.notify("20261116", enabled: true, output: output, fetcher: CountingFetcher.new(GitHubSpec.refused).fetcher)
+    end
+
+    output.to_s.should contain("[gVisor] Could not check for newer gVisor releases (GitHub's limit of 60 requests an hour without a token is used up for this address until ")
+    output.to_s.should contain("set GITHUB_TOKEN to lift it")
+    output.to_s.should_not contain("403")
+  end
+end
+
+describe "GVisorReleases.available" do
+  it "fetches and caches the list, then reads the cache without asking GitHub for a day" do
+    GitHubSpec.with_home do
+      counting = CountingFetcher.new
+      GVisorReleases.available(IO::Memory.new, counting.fetcher).should eq(releases)
+      GVisorReleases.available(IO::Memory.new, counting.fetcher).should eq(releases)
+
+      counting.calls.should eq(1)
+      Dir.children(File.dirname(GVisorReleases.cache_path)).should eq(["gvisor-releases.json"])
+    end
+  end
+
+  it "refreshes a cache older than a day" do
+    GitHubSpec.with_home do
+      write_cache(releases.last(1).to_json, 25.hours)
+      counting = CountingFetcher.new
+
+      GVisorReleases.available(IO::Memory.new, counting.fetcher).should eq(releases)
+      counting.calls.should eq(1)
+    end
+  end
+
+  it "falls back to an old cache with one line when GitHub refuses" do
+    GitHubSpec.with_home do
+      write_cache(releases.last(1).to_json, 30.days)
+      output = IO::Memory.new
+
+      GVisorReleases.available(output, CountingFetcher.new(GitHubSpec.refused).fetcher).should eq(releases.last(1))
+      output.to_s.should contain("[gVisor] Could not refresh the list of gVisor releases (GitHub's limit of 60 requests an hour")
+      output.to_s.should contain("using the one fetched on ")
+    end
+  end
+
+  it "fetches again when the cache cannot be read as a list" do
+    GitHubSpec.with_home do
+      ["", "[", "{}", "[]", %([{"date": 1}])].each do |content|
+        write_cache(content)
+        counting = CountingFetcher.new
+
+        GVisorReleases.available(IO::Memory.new, counting.fetcher).should eq(releases)
+        counting.calls.should eq(1)
+      end
+    end
+  end
+
+  it "says why, naming GITHUB_TOKEN, when there is neither a cache nor an answer" do
+    GitHubSpec.with_home do
+      error = expect_raises(GVisorReleases::Unavailable) do
+        GVisorReleases.available(IO::Memory.new, CountingFetcher.new(GitHubSpec.refused).fetcher)
+      end
+
+      error.message.to_s.should start_with("Could not fetch the list of gVisor releases from GitHub: GitHub's limit of 60 requests an hour")
+      error.message.to_s.should contain("set GITHUB_TOKEN to lift it")
+      File.exists?(GVisorReleases.cache_path).should be_false
+    end
+  end
+
+  it "does not cache an empty list" do
+    GitHubSpec.with_home do
+      expect_raises(GVisorReleases::Unavailable, "GitHub listed no dated gVisor releases") do
+        GVisorReleases.available(IO::Memory.new, GVisorReleases::Fetcher.new { [] of GVisorReleases::Release })
+      end
+      File.exists?(GVisorReleases.cache_path).should be_false
+    end
   end
 end

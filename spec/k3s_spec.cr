@@ -1,4 +1,5 @@
 require "./routing_spec_helper"
+require "./github_spec_helper"
 
 # The two things `K3s` decides on its own: which token a cluster has, and which k3s releases exist.
 module K3sSpec
@@ -171,6 +172,17 @@ describe "K3s.available_releases" do
       end
 
       error.message.to_s.should contain("Could not fetch the list of k3s releases from GitHub: rate limit exceeded")
+    end
+  end
+
+  it "says when GitHub's rate limit is the reason, with the reset time and GITHUB_TOKEN" do
+    K3sSpec.with_home do
+      error = expect_raises(K3s::ReleasesUnavailable) do
+        K3s.available_releases { raise GitHubSpec.refused }
+      end
+
+      error.message.to_s.should start_with("Could not fetch the list of k3s releases from GitHub: GitHub's limit of 60 requests an hour without a token is used up for this address until ")
+      error.message.to_s.should end_with("for example GITHUB_TOKEN=$(gh auth token).")
     end
   end
 end

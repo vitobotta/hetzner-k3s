@@ -1,4 +1,4 @@
-require "spec"
+require "./github_spec_helper"
 require "../src/update_check"
 
 # nil stands for GitHub not answering.
@@ -105,6 +105,17 @@ describe Hetzner::K3s::UpdateCheck do
         subject = check(nil)
         subject[:update_check].run.should be_true
         subject[:output].to_s.should contain("Could not check for a newer hetzner-k3s version (Read timed out), continuing")
+      end
+    end
+
+    it "says the rate limit is used up and names GITHUB_TOKEN, instead of a bare 403" do
+      with_skip_variable(nil) do
+        output = IO::Memory.new
+        fetcher = Hetzner::K3s::UpdateCheck::Fetcher.new { raise GitHubSpec.refused }
+        Hetzner::K3s::UpdateCheck.new(current_version: "2.20.0", fetcher: fetcher, output: output, interactive: false).run.should be_true
+
+        output.to_s.should contain("[Update check] Could not check for a newer hetzner-k3s version (GitHub's limit of 60 requests an hour without a token is used up for this address until ")
+        output.to_s.should contain("for example GITHUB_TOKEN=$(gh auth token)), continuing")
       end
     end
 
