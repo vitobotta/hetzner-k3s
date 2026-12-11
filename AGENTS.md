@@ -22,7 +22,7 @@ Key commands:
 - `crystal build src/hetzner-k3s.cr`: build debug binary
 - `crystal build src/hetzner-k3s.cr --release`: build release binary
 - `crystal build src/hetzner-k3s.cr --release --static`: static Linux build, the form CI ships
-- `crystal spec`: offline spec suite (50 spec files, 651 examples, about 5 s)
+- `crystal spec`: offline spec suite (51 spec files, 665 examples, about 5 s)
 - `crystal tool format --check <files>`: formatting check on the files you touched only
 - `mkdocs build --strict`: build the docs site
 
@@ -40,6 +40,7 @@ Entry point: `src/hetzner-k3s.cr`, an Admiral-based CLI with subcommands `create
 - `k3s.cr`: k3s release fetching and token management
 - `gvisor_releases.cr`: the gVisor release list behind `releases --gvisor` and the newer-release notice on `create`. Before a release, move `DEFAULT_VERSION` in `configuration/models/addons_config/gvisor.cr` to the newest gVisor release date if it is newer
 - `update_check.cr`: the hetzner-k3s update check run before every command
+- `github_api.cr`: every GitHub API request goes through `GitHubApi.get`, which sends `GITHUB_TOKEN`, and failures through `GitHubApi.rate_limit_reason`, which reports a used-up rate limit with its reset time
 - `util/`: shell, SSH and prefixed IO helpers
 
 `templates/` holds the shell and manifests the generators render:
@@ -60,7 +61,7 @@ docker compose run --rm --no-deps -T hetzner-k3s crystal spec
 
 `spec/routing_spec_helper.cr` runs the generated shell with stubbed `curl`, `ip`,
 `ssh`, `systemctl` and `journalctl`, and writes to a temporary directory. No API
-token, no network, no cluster: 50 spec files, 651 examples, about 5 s. Several
+token, no network, no cluster: 51 spec files, 665 examples, about 5 s. Several
 specs run the real node scripts, so the machine running the suite needs `bash`
 and `jq`; the dev container and the GitHub runner have both. `spec/docs_configuration_spec.cr`
 reads the YAML samples in `docs/` and `README.md` with the real models, so a
