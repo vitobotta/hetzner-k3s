@@ -26,6 +26,8 @@ hetzner-k3s run --config cluster.yaml --command "sudo apt-get update && sudo apt
 
 To try the new build on one node first, run that command with `--instance <node name>`, start a gVisor pod on that node, and only then run `create`.
 
+To follow later releases, `hetzner-k3s releases --gvisor` lists the gVisor release dates, and `create` now prints one line when gVisor is enabled and releases newer than `version` exist.
+
 ## Node Services Connect to the API Servers Directly - Thursday, December 10, 2026
 
 v2.25.0 made two node services read from the Kubernetes API with the kubelet credential: the local firewall reads the node address ConfigMap every 10 seconds, and on Flannel clusters the metadata guard lists the node's hcloud-csi pods every 5 seconds. On a worker that kubeconfig points at the k3s agent load balancer on `127.0.0.1:6444`, which does not pass a client's close on to the server ([k3s-io/k3s#14900](https://github.com/k3s-io/k3s/issues/14900): every release since v1.32.0, v1.31.4, v1.30.8 and v1.29.12, and still in v1.35.11, v1.36.7 and v1.37.3). Each of those short-lived requests therefore left a connection open on a master. With a few dozen workers, k3s on the masters gains tens of thousands of goroutines and open files an hour and grows until the server runs out of memory and restarts, usually one master after the other, which shows up as etcd member alerts. A master's own services were never affected, since its kubeconfig points at its local API server.
