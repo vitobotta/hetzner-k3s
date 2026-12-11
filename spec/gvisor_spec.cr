@@ -68,11 +68,12 @@ private def gvisor_yaml(enabled : Bool = true, schedulable : Bool = false, versi
 end
 
 describe Configuration::Models::AddonsConfig::GVisor do
-  it "is disabled by default and installs the latest runsc build" do
+  it "is disabled by default and pins a gVisor release date" do
     model = Configuration::Models::AddonsConfig::GVisor.new
 
     model.enabled?.should be_false
-    model.version.should eq("latest")
+    model.version.should eq(Configuration::Models::AddonsConfig::GVisor::DEFAULT_VERSION)
+    model.version.should match(/\A\d{8}\z/)
     Configuration::Main.from_yaml(RoutingSpec.config).addons.gvisor.enabled?.should be_false
   end
 
@@ -140,6 +141,23 @@ describe "gVisor node scripts" do
     end
   end
 
+  it "installs the pinned default release through its dated channel" do
+    default = Configuration::Models::AddonsConfig::GVisor::DEFAULT_VERSION
+    channel_build = "     runsc | #{default}.3 | https://storage.googleapis.com/gvisor/releases #{default}/main amd64 Packages"
+
+    RoutingSpec.with_loader(gvisor_yaml) do |loader|
+      script = RoutingSpec.worker_script(loader)
+      script.should contain(%(GVISOR_VERSION="#{default}"))
+
+      result = RoutingSpec.install(script, unit_present: true, registries: RoutingSpec.registries(loader),
+        extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC, channel_build], runsc_present: true))
+
+      result[:success].should be_true
+      result[:apt_source].as(String).should contain("https://storage.googleapis.com/gvisor/releases #{default} main")
+      result[:calls].should contain("apt-get install -y --allow-downgrades runsc=#{default}.3")
+    end
+  end
+
   it "renders the version and registers the containerd runtime" do
     RoutingSpec.with_loader(gvisor_yaml(version: "20250101.0")) do |loader|
       [RoutingSpec.worker_script(loader), RoutingSpec.master_script(loader)].each do |script|
@@ -153,7 +171,7 @@ describe "gVisor node scripts" do
   end
 
   it "restarts k3s-agent on an existing worker when the containerd template is new" do
-    RoutingSpec.with_loader(gvisor_yaml) do |loader|
+    RoutingSpec.with_loader(gvisor_yaml(version: "latest")) do |loader|
       result = RoutingSpec.install(RoutingSpec.worker_script(loader),
         unit_present: true, registries: RoutingSpec.registries(loader), extra_stubs: GVISOR_STUBS)
 
@@ -165,7 +183,7 @@ describe "gVisor node scripts" do
   end
 
   it "leaves systemd alone on a worker that already has the template" do
-    RoutingSpec.with_loader(gvisor_yaml) do |loader|
+    RoutingSpec.with_loader(gvisor_yaml(version: "latest")) do |loader|
       script = RoutingSpec.worker_script(loader)
       first = RoutingSpec.install(script,
         unit_present: true, registries: RoutingSpec.registries(loader), extra_stubs: GVISOR_STUBS)
@@ -183,7 +201,7 @@ describe "gVisor node scripts" do
   end
 
   it "restarts k3s on a master that can schedule workloads" do
-    RoutingSpec.with_loader(gvisor_yaml(schedulable: true)) do |loader|
+    RoutingSpec.with_loader(gvisor_yaml(schedulable: true, version: "latest")) do |loader|
       result = RoutingSpec.install(RoutingSpec.master_script(loader), agent_state: "active", extra_stubs: GVISOR_STUBS)
 
       result[:success].should be_true
@@ -193,7 +211,7 @@ describe "gVisor node scripts" do
   end
 
   it "keeps the new template without restarting a master that cannot schedule workloads" do
-    RoutingSpec.with_loader(gvisor_yaml(schedulable: false)) do |loader|
+    RoutingSpec.with_loader(gvisor_yaml(schedulable: false, version: "latest")) do |loader|
       result = RoutingSpec.install(RoutingSpec.master_script(loader), agent_state: "active", extra_stubs: GVISOR_STUBS)
 
       result[:success].should be_true
@@ -204,7 +222,7 @@ describe "gVisor node scripts" do
   end
 
   it "installs the release channel's gVisor build on a node without runsc, under bash and sh" do
-    RoutingSpec.with_loader(gvisor_yaml) do |loader|
+    RoutingSpec.with_loader(gvisor_yaml(version: "latest")) do |loader|
       [RoutingSpec.worker_script(loader), RoutingSpec.master_script(loader)].each do |script|
         ["bash", "sh"].each do |shell|
           result = RoutingSpec.install(script, shell: shell, unit_present: true, registries: RoutingSpec.registries(loader),
@@ -222,7 +240,7 @@ describe "gVisor node scripts" do
   end
 
   it "leaves an installed runsc alone while the version is latest" do
-    RoutingSpec.with_loader(gvisor_yaml) do |loader|
+    RoutingSpec.with_loader(gvisor_yaml(version: "latest")) do |loader|
       result = RoutingSpec.install(RoutingSpec.worker_script(loader), unit_present: true, registries: RoutingSpec.registries(loader),
         extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC], runsc_present: true))
 

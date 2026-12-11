@@ -4,28 +4,27 @@
 
 Up to v2.25.1, `addons.gvisor.version` named an exact runsc build (`20261116.0` by default), but the install looked for it on the gVisor apt repository's `release` channel, which only ever lists the newest release. Once gVisor published 20261207, setup failed with `gVisor (runsc 20261116.0) could not be installed` on every new node, autoscaled ones included. Nodes that already had runsc kept working, because the install check only looked for the command.
 
-`version` now takes `latest` or a release date:
+`version` now takes a release date or `latest`:
 
-- `latest` is the new default. It installs the newest gVisor release on a node that has no runsc and leaves runsc alone on a node that has it, so `create` never upgrades a running node. A manual `apt upgrade` on the node still moves runsc to the newest release; `unattended-upgrades` does not, since it only takes the distribution's security updates by default.
-- A release date (`"20261207"`, or `"20261116.0"` as before, since a point suffix is ignored) installs from that release's own apt channel, which keeps serving it after newer releases ship. Every `create` moves the masters and cloud workers to that channel's build.
+- A release date installs from that release's own apt channel, which keeps serving it after newer releases ship, and every `create` moves the masters and cloud workers to that release's build. A point suffix such as `.0` is accepted and ignored. The default is now `"20261207"`, and later hetzner-k3s releases move it forward as gVisor ships fixes.
+- `latest` installs the newest gVisor release on a node that has no runsc and leaves an installed runsc alone.
 
 Any other value is now rejected by `create`.
 
-What the next `create` does on a cluster with `addons.gvisor.enabled: true`:
+**The next `create` upgrades runsc.** 20261116.0, the build every node got until now, lacks the systrap fixes that gVisor shipped in [20261130.0](https://github.com/google/gvisor/releases/tag/release-20261130.0) (#18072, #18073 and #18074), which close a reported sandbox escape. On a cluster with `addons.gvisor.enabled: true`:
 
-- Without `version` in the config, nothing changes on nodes that already have runsc: the script sees runsc and skips apt entirely. New nodes, autoscaled ones included once `create` has refreshed the autoscaler's node configuration, get the newest release, so the cluster can run two builds side by side.
-- With `version: "20261116.0"`, the masters and cloud workers switch their apt source to the `20261116` channel and find that build already installed, so nothing is upgraded, and they stay on a build without the fixes below.
+- Without `version` in the config, `create` upgrades runsc on the masters and cloud workers to 20261207, on all of them at the same time. Nothing restarts: k3s keeps running, and gVisor pods keep running on the build they started with. Restart the gVisor workloads afterwards with `kubectl rollout restart` so they move to the new build. New nodes get 20261207 too, autoscaled ones once `create` has refreshed the autoscaler's node configuration.
+- With `version: "20261116.0"` or `"20261116"`, the masters and cloud workers switch their apt source to the `20261116` channel and nothing is upgraded. Remove the line, or set a current date, to get the fixes.
+- With `version: latest`, nodes that already have runsc are left as they are.
 - The containerd template does not change, so k3s does not restart on any node.
 
-External nodes that are already initialized are not touched, as before.
-
-**Upgrade runsc on existing nodes.** 20261116.0, the build every node got until now, lacks the systrap fixes that gVisor shipped in [20261130.0](https://github.com/google/gvisor/releases/tag/release-20261130.0) (#18072, #18073 and #18074), which close a reported sandbox escape. This release does not upgrade existing nodes by itself. Either run this on every node, autoscaled and external ones included:
+`create` does not reach existing autoscaled nodes (unless `synchronise_autoscaled_nodes` is true) or initialized external nodes, and it does not upgrade nodes set to `latest`. Upgrade those with:
 
 ```bash
 hetzner-k3s run --config cluster.yaml --command "sudo apt-get update && sudo apt-get install -y --only-upgrade runsc"
 ```
 
-or set `version` to a current release date, such as `"20261207"`, and run `create`, which reaches the masters and cloud workers, and existing autoscaled nodes only with `synchronise_autoscaled_nodes: true`. Then restart the gVisor workloads with `kubectl rollout restart`, because a running pod keeps the build it started with.
+To try the new build on one node first, run that command with `--instance <node name>`, start a gVisor pod on that node, and only then run `create`.
 
 ## Node Services Connect to the API Servers Directly - Thursday, December 10, 2026
 
