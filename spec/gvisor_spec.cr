@@ -23,7 +23,7 @@ OTHER_RUNSC = "     runsc | 99990101.0 | https://apt.example.com/debian release/
 # makes the command exist, so the script's final presence check sees the result of the install. They
 # are executables on PATH rather than shell functions, because dash, the sh cloud-init uses on Ubuntu,
 # rejects a function named apt-get. They live next to the harness's calls file, which it deletes.
-private def gvisor_apt_stubs(madison : Array(String), install_fails = false, runsc_present = false) : String
+private def gvisor_apt_stubs(madison : Array(String), install_fails = false, runsc_present = false, release_status = "404") : String
   create_runsc = %(printf '#!/bin/sh\\n' > "$GVISOR_BIN/runsc"; chmod +x "$GVISOR_BIN/runsc")
   install = install_fails ? "exit 100" : create_runsc
   madison_lines = madison.map { |line| "printf '%s\\n' '#{line}'" }.join("; ")
@@ -48,6 +48,7 @@ private def gvisor_apt_stubs(madison : Array(String), install_fails = false, run
     #{runsc_present ? create_runsc : ""}
     PATH="$GVISOR_BIN:$PATH"
     export PATH
+    TEST_GVISOR_RELEASE_STATUS=#{release_status}
     SH
 end
 
@@ -265,16 +266,36 @@ describe "gVisor node scripts" do
     end
   end
 
-  it "stops and removes the apt source when the channel has no gVisor build" do
-    RoutingSpec.with_loader(gvisor_yaml(version: "20200101")) do |loader|
-      result = RoutingSpec.install(RoutingSpec.worker_script(loader), unit_present: true, registries: RoutingSpec.registries(loader),
-        extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC]))
+  {"master" => true, "worker" => false}.each do |role, master|
+    it "stops the #{role} and removes the apt source when the channel does not exist" do
+      RoutingSpec.with_loader(gvisor_yaml(version: "20200101")) do |loader|
+        script = master ? RoutingSpec.master_script(loader) : RoutingSpec.worker_script(loader)
+        result = RoutingSpec.install(script, unit_present: true, registries: RoutingSpec.registries(loader),
+          extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC]))
 
-      result[:success].should be_false
-      result[:output].should contain("ERROR: the gVisor apt channel 20200101 has no runsc build")
-      result[:calls].none?(&.includes?("runsc=")).should be_true
-      result[:apt_source].should be_nil
-      result[:containerd_template].should be_nil
+        result[:success].should be_false
+        result[:output].should contain("ERROR: the gVisor apt channel 20200101 does not exist; check addons.gvisor.version")
+        result[:output].should_not contain("could not reach")
+        result[:calls].none?(&.includes?("runsc=")).should be_true
+        result[:apt_source].should be_nil
+        result[:containerd_template].should be_nil
+      end
+    end
+  end
+
+  {"master" => true, "worker" => false}.each do |role, master|
+    it "blames the network, not the version, if the #{role} cannot read an existing channel" do
+      RoutingSpec.with_loader(gvisor_yaml(version: "20261207")) do |loader|
+        script = master ? RoutingSpec.master_script(loader) : RoutingSpec.worker_script(loader)
+        result = RoutingSpec.install(script, unit_present: true, registries: RoutingSpec.registries(loader),
+          extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC], release_status: "000"), shell: "sh")
+
+        result[:success].should be_false
+        result[:output].should contain("ERROR: runsc could not be read from the gVisor apt channel 20261207: the node could not reach the gVisor repository or its signing key")
+        result[:output].should contain("answered HTTP status 000")
+        result[:output].should_not contain("check addons.gvisor.version")
+        result[:apt_source].should be_nil
+      end
     end
   end
 

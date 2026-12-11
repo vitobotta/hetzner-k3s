@@ -158,10 +158,17 @@ else
   GVISOR_BUILD=$(apt-cache madison runsc | awk -v channel="$GVISOR_CHANNEL" '$5 ~ /storage\.googleapis\.com\/gvisor\/releases/ && $6 == (channel "/main") { print $3; exit }')
 
   # A date that is not a gVisor release leaves a source without a Release file, which would make
-  # every later apt-get update on the node fail, so the source goes before the script stops.
+  # every later apt-get update on the node fail, so the source goes before the script stops. An
+  # outage of the repository or a failed download of its signing key also leaves no build, so the
+  # channel's Release file tells the two apart: only a 404 means the date is wrong.
   if [ -z "$GVISOR_BUILD" ]; then
     rm -f /etc/apt/sources.list.d/gvisor.list
-    echo "ERROR: the gVisor apt channel $GVISOR_CHANNEL has no runsc build; check addons.gvisor.version" 2>&1 | tee -a /var/log/hetzner-k3s.log
+    GVISOR_RELEASE_STATUS=$(curl --proto '=https' --proto-redir '=https' -s -o /dev/null -w '%{http_code}' "https://storage.googleapis.com/gvisor/releases/dists/$GVISOR_CHANNEL/Release")
+    if [ "$GVISOR_RELEASE_STATUS" = "404" ]; then
+      echo "ERROR: the gVisor apt channel $GVISOR_CHANNEL does not exist; check addons.gvisor.version" 2>&1 | tee -a /var/log/hetzner-k3s.log
+    else
+      echo "ERROR: runsc could not be read from the gVisor apt channel $GVISOR_CHANNEL: the node could not reach the gVisor repository or its signing key (the channel's Release file answered HTTP status $GVISOR_RELEASE_STATUS, 000 meaning no answer); see the apt-get update output above" 2>&1 | tee -a /var/log/hetzner-k3s.log
+    fi
     exit 1
   fi
 

@@ -11,7 +11,7 @@ Up to v2.25.1, `addons.gvisor.version` named an exact runsc build (`20261116.0` 
 
 Any other value is now rejected by `create`.
 
-**The next `create` upgrades runsc.** 20261116.0, the build every node got until now, lacks the systrap fixes that gVisor shipped in [20261130.0](https://github.com/google/gvisor/releases/tag/release-20261130.0) (#18072, #18073 and #18074), which close a reported sandbox escape. On a cluster with `addons.gvisor.enabled: true`:
+**The next `create` upgrades runsc.** 20261116.0, the build every node got until now, lacks three systrap fixes that gVisor shipped in [20261130.0](https://github.com/gvisor/gvisor/releases/tag/release-20261130.0): [#18072](https://github.com/gvisor/gvisor/pull/18072), [#18073](https://github.com/gvisor/gvisor/pull/18073) and [#18074](https://github.com/gvisor/gvisor/pull/18074). Each credits an external security researcher, and gVisor has published no advisory for them, so the release notes are the only description. On a cluster with `addons.gvisor.enabled: true`:
 
 - Without `version` in the config, `create` upgrades runsc on the masters and cloud workers to 20261207, on all of them at the same time. Nothing restarts: k3s keeps running, and gVisor pods keep running on the build they started with. Restart the gVisor workloads afterwards with `kubectl rollout restart` so they move to the new build. New nodes get 20261207 too, autoscaled ones once `create` has refreshed the autoscaler's node configuration.
 - With `version: "20261116.0"` or `"20261116"`, the masters and cloud workers switch their apt source to the `20261116` channel and nothing is upgraded. Remove the line, or set a current date, to get the fixes.

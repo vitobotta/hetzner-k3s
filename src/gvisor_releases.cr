@@ -10,8 +10,8 @@ require "./configuration/models/addons_config/gvisor"
 # what addons.gvisor.version takes, because each date has its own apt channel that serves the
 # newest point release of that date.
 class GVisorReleases
-  RELEASES_URL    = "https://api.github.com/repos/google/gvisor/releases?per_page=30"
-  RELEASES_PAGE   = "https://github.com/google/gvisor/releases"
+  RELEASES_URL    = "https://api.github.com/repos/gvisor/gvisor/releases?per_page=30"
+  RELEASES_PAGE   = "https://github.com/gvisor/gvisor/releases"
   CONNECT_TIMEOUT = 5.seconds
   READ_TIMEOUT    = 5.seconds
   LOG_PREFIX      = "[gVisor]"

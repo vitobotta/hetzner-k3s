@@ -160,6 +160,7 @@ module RoutingSpec
         curl() {
           case "$*" in
             *169.254.169.254*) echo 123 ;;
+            */gvisor/releases/dists/*) printf '%s' "${TEST_GVISOR_RELEASE_STATUS:-404}" ;;
             *get.k3s.io*)
               if [ "$TEST_DOWNLOAD_FAILS" = true ]; then return 22; fi
               while [ $# -gt 0 ]; do
