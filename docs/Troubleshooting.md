@@ -155,6 +155,22 @@ hetzner-k3s connects to the nodes over their public IPv6 address when public IPv
 
 5. **Setup stopped while installing runsc.** `the gVisor apt channel <date> does not exist` means `addons.gvisor.version` names a date that is not a gVisor release; check it against `hetzner-k3s releases --gvisor` or the [gVisor releases](https://github.com/gvisor/gvisor/releases), or use `latest`. `runsc could not be read from the gVisor apt channel <date>` means the channel exists but the node could not use it: either storage.googleapis.com did not answer or `https://gvisor.dev/archive.key` could not be downloaded, which leaves apt without the signing key. The `apt-get update` lines before it in `/var/log/hetzner-k3s.log` say which, and the next `create` retries. `gVisor (runsc <build>) could not be installed` is an apt failure on the node: the lines before it in `/var/log/hetzner-k3s.log` or the cloud-init output show the reason.
 
+### gVisor Upgrade Stops on a Node
+
+**Symptoms**: `create` exits with `The gVisor upgrade to <date> failed on <node>`, or with `No node finished the gVisor upgrade`, and that node shows `SchedulingDisabled` in `kubectl get nodes`.
+
+The `gvisor` plan of the System Upgrade Controller upgrades runsc one node at a time and stops at the first node where the job fails. That node stays cordoned, so new pods are kept off a node whose runsc may not work, and the nodes after it keep their build. Pods that already run on the node keep running.
+
+**Solutions:**
+
+1. **Read the job's log.** `create` prints its last lines. The full log: `kubectl -n system-upgrade logs -l upgrade.cattle.io/plan=gvisor -c upgrade`. `the gVisor apt channel <date> does not exist` means a date that is not a gVisor release. `could not reach the gVisor repository` means the node could not reach storage.googleapis.com. `failed its check (runsc do /bin/true)` means the new runsc installed but could not start a sandbox on that node.
+
+2. **Go back to the previous release.** Set `addons.gvisor.version` to the date the cluster was on (the error names it) and run `create` again. The plan then moves the node back, and the controller uncordons it once its job succeeds.
+
+3. **Or stop the rollout.** `kubectl -n system-upgrade delete plan gvisor`, then `kubectl uncordon <node>`. Deleting the plan does not uncordon the node by itself. The next `create` applies the plan again.
+
+4. **A node that is not Ready is skipped, not failed.** `create` names it and finishes; the controller upgrades it once it is back.
+
 ### Storage Issues
 
 **Symptoms**: PVCs stuck in `Pending` state, pods can't mount volumes

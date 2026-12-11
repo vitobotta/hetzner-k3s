@@ -1,0 +1,408 @@
+require "spec"
+require "json"
+require "../src/kubernetes/gvisor_plan"
+require "../src/configuration/models/addons_config/gvisor"
+
+# A cluster behind a fake kubectl: the plan, the nodes, the jobs and the pods are JSON documents that
+# an example changes between polls through `on_poll`, the hook the fake sleeper calls.
+private class FakeCluster
+  property plan : JSON::Any? = nil
+  property nodes = [] of JSON::Any
+  property jobs = [] of JSON::Any
+  property pods = {} of String => Array(JSON::Any)
+  property applied = [] of String
+  property deleted = false
+  property crd_established = true
+  property unreachable = false
+  property job_log = "ERROR: the gVisor apt channel 20200101 does not exist; check addons.gvisor.version\n"
+  getter calls = [] of Array(String)
+  getter polls = 0
+  property on_poll : Proc(Int32, Nil) = Proc(Int32, Nil).new { |_| nil }
+  property now = Time::Span.zero
+
+  def plan_object : Kubernetes::GVisorPlan
+    Kubernetes::GVisorPlan.new("/nonexistent/kubeconfig",
+      kubectl: Kubernetes::GVisorPlan::Kubectl.new { |args, input| run(args, input) },
+      sleeper: Proc(Time::Span, Nil).new { |span| @now += span; @polls += 1; on_poll.call(@polls) },
+      clock: Proc(Time::Span).new { @now },
+      output: output)
+  end
+
+  getter output = IO::Memory.new
+
+  private def run(args : Array(String), input : String?) : Kubernetes::GVisorPlan::Result
+    @calls << args
+    return result(false, "Unable to connect to the server: dial tcp 192.0.2.1:6443: i/o timeout") if @unreachable
+
+    case args.first
+    when "wait"
+      @crd_established ? result(true, "condition met") : result(false, "error: timed out waiting for the condition")
+    when "apply"
+      @applied << input.not_nil!
+      manifest = JSON.parse(input.not_nil!)
+      @plan = JSON.parse({spec: manifest["spec"], status: @plan.try(&.["status"]?)}.to_json)
+      result(true, "plan.upgrade.cattle.io/gvisor configured")
+    when "delete"
+      @deleted = true
+      result(true, "plan.upgrade.cattle.io \"gvisor\" deleted")
+    when "logs"
+      result(true, @job_log)
+    else
+      get(args[2])
+    end
+  end
+
+  private def get(path : String) : Kubernetes::GVisorPlan::Result
+    case path
+    when Kubernetes::GVisorPlan::PLAN_PATH
+      plan = @plan
+      plan ? result(true, plan.to_json) : result(false, "Error from server (NotFound): the server could not find the requested resource")
+    when Kubernetes::GVisorPlan::NODES_PATH
+      result(true, {items: @nodes}.to_json)
+    when Kubernetes::GVisorPlan::JOBS_PATH
+      result(true, {items: @jobs}.to_json)
+    else
+      node = path[/spec\.nodeName%3D(.+)\z/, 1]
+      result(true, {items: @pods[node]? || [] of JSON::Any}.to_json)
+    end
+  end
+
+  private def result(success : Bool, output : String) : Kubernetes::GVisorPlan::Result
+    Kubernetes::GVisorPlan::Result.new(success, output)
+  end
+
+  # The controller has read `version`, with `hash` as its hash, and is applying it to `applying`.
+  def controller_status(version : String, hash : String, applying = [] of String, complete = false) : Nil
+    spec = @plan.not_nil!["spec"]
+    status = {latestVersion: version, latestHash: hash, applying: applying,
+              conditions: [{type: "Complete", status: complete ? "True" : "False"}]}
+    @plan = JSON.parse({spec: spec, status: status}.to_json)
+  end
+
+  def upgrade(name : String, hash : String) : Nil
+    @nodes = @nodes.map { |node| node["metadata"]["name"] == name ? node(name, hash, ready: ready?(node)) : node }
+  end
+
+  private def ready?(node : JSON::Any) : Bool
+    node["status"]["conditions"][0]["status"] == "True"
+  end
+
+  def node(name : String, hash : String? = nil, ready = true) : JSON::Any
+    labels = hash ? {Kubernetes::GVisorPlan::NODE_LABEL => hash} : {} of String => String
+    JSON.parse({metadata: {name: name, labels: labels},
+                status:   {conditions: [{type: "Ready", status: ready ? "True" : "False"}]}}.to_json)
+  end
+
+  def job(node : String, version : String, failed = false, completed : String? = nil) : JSON::Any
+    conditions = failed ? [{type: "Failed", status: "True"}] : [] of NamedTuple(type: String, status: String)
+    JSON.parse({metadata: {name: "apply-gvisor-on-#{node}-with-abcde", labels: {"upgrade.cattle.io/node" => node, "upgrade.cattle.io/version" => version}},
+                status:   {conditions: conditions, completionTime: completed}}.to_json)
+  end
+
+  def pod(namespace : String, name : String, started : String, runtime_class : String? = "gvisor") : JSON::Any
+    JSON.parse({metadata: {namespace: namespace, name: name}, spec: {runtimeClassName: runtime_class}, status: {startTime: started}}.to_json)
+  end
+end
+
+private def existing_plan(cluster : FakeCluster, version : String) : Nil
+  cluster.plan = JSON.parse({spec: {version: version}, status: {latestVersion: version, latestHash: "old-hash", applying: [] of String,
+                                                                conditions: [{type: "Complete", status: "True"}]}}.to_json)
+end
+
+private def rollout(nodes = ["master1", "worker1"], previous : String? = "20261130") : Kubernetes::GVisorPlan::Rollout
+  Kubernetes::GVisorPlan::Rollout.new("20261207-r2", "20261207", previous, nodes)
+end
+
+describe Kubernetes::GVisorPlan do
+  describe ".next_version" do
+    it "starts at r1 on a cluster without a plan" do
+      Kubernetes::GVisorPlan.next_version("20261207", nil).should eq("20261207-r1")
+    end
+
+    it "keeps the version while the date is unchanged, so a create that changes nothing starts no rollout" do
+      Kubernetes::GVisorPlan.next_version("20261207", "20261207-r4").should eq("20261207-r4")
+    end
+
+    it "takes the next number for a new date, and for a date that was rolled out before" do
+      Kubernetes::GVisorPlan.next_version("20261207", "20261130-r1").should eq("20261207-r2")
+      Kubernetes::GVisorPlan.next_version("20261130", "20261207-r2").should eq("20261130-r3")
+    end
+
+    it "starts again at r1 over a version it did not write" do
+      Kubernetes::GVisorPlan.next_version("20261207", "20261207").should eq("20261207-r1")
+    end
+  end
+
+  describe ".date_of" do
+    it "reads the date of a version this tool wrote, and nothing else" do
+      Kubernetes::GVisorPlan.date_of("20261207-r3").should eq("20261207")
+      Kubernetes::GVisorPlan.date_of("20261207").should be_nil
+      Kubernetes::GVisorPlan.date_of(nil).should be_nil
+    end
+  end
+
+  describe ".manifest" do
+    plan = JSON.parse(Kubernetes::GVisorPlan.manifest("20261207-r2", "alpine:3.23@sha256:abc"))
+    spec = plan["spec"]
+
+    it "upgrades one node at a time, cordoned and not drained, on every Linux node whatever its taints" do
+      plan["metadata"]["name"].should eq("gvisor")
+      plan["metadata"]["namespace"].should eq("system-upgrade")
+      spec["concurrency"].should eq(1)
+      spec["cordon"].should eq(true)
+      spec["drain"]?.should be_nil
+      spec["version"].should eq("20261207-r2")
+      spec["tolerations"].should eq(JSON.parse(%([{"operator": "Exists"}])))
+      spec["nodeSelector"]["matchExpressions"][0]["key"].should eq("kubernetes.io/os")
+      spec["serviceAccountName"].should eq("system-upgrade")
+    end
+
+    it "runs the upgrade script in the node's own namespaces with the pinned image" do
+      spec["upgrade"]["image"].should eq("alpine:3.23@sha256:abc")
+      spec["upgrade"]["command"].as_a.map(&.as_s).should eq(["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "/bin/sh", "-c"])
+      spec["upgrade"]["args"][0].as_s.should contain(%(GVISOR_CHANNEL="${SYSTEM_UPGRADE_PLAN_LATEST_VERSION%%-*}"))
+    end
+
+    it "pins the image of the model by digest" do
+      Configuration::Models::AddonsConfig::GVisor::UPGRADE_IMAGE.should match(/\Aalpine:[\d.]+@sha256:[0-9a-f]{64}\z/)
+    end
+  end
+
+  describe "#apply" do
+    it "creates the plan at r1 and remembers the nodes that exist at that moment" do
+      cluster = FakeCluster.new
+      cluster.nodes = [cluster.node("master1"), cluster.node("worker1")]
+
+      rollout = cluster.plan_object.apply("20261207", "alpine@sha256:abc")
+
+      rollout.version.should eq("20261207-r1")
+      rollout.previous_date.should be_nil
+      rollout.nodes.should eq(["master1", "worker1"])
+      JSON.parse(cluster.applied.first)["spec"]["version"].should eq("20261207-r1")
+      cluster.output.to_s.should contain("Created the gVisor upgrade plan for 20261207")
+    end
+
+    it "re-applies an unchanged date under the same version and says nothing" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r4")
+
+      rollout = cluster.plan_object.apply("20261207", "alpine@sha256:abc")
+
+      rollout.version.should eq("20261207-r4")
+      rollout.previous_date.should eq("20261207")
+      cluster.output.to_s.should be_empty
+    end
+
+    it "starts a new rollout when the date changes" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261130-r1")
+
+      rollout = cluster.plan_object.apply("20261207", "alpine@sha256:abc")
+
+      rollout.version.should eq("20261207-r2")
+      rollout.previous_date.should eq("20261130")
+      cluster.output.to_s.should contain("Rolling runsc from 20261130 to 20261207, one node at a time")
+    end
+
+    it "waits for the Plan resource before applying, and stops when it never comes" do
+      cluster = FakeCluster.new
+      cluster.crd_established = false
+
+      expect_raises(Kubernetes::GVisorPlan::Error, /Plan resource is not available: error: timed out waiting for the condition/) do
+        cluster.plan_object.apply("20261207", "alpine@sha256:abc")
+      end
+      cluster.applied.should be_empty
+      cluster.calls.first.should eq(["wait", "--for", "condition=established", "crd/plans.upgrade.cattle.io", "--timeout=60s"])
+    end
+
+    it "stops without applying when the current plan cannot be read" do
+      cluster = FakeCluster.new
+      cluster.unreachable = true
+
+      expect_raises(Kubernetes::GVisorPlan::Error, /i\/o timeout/) do
+        cluster.plan_object.apply("20261207", "alpine@sha256:abc")
+      end
+      cluster.applied.should be_empty
+    end
+  end
+
+  describe "#wait" do
+    it "returns at once, quietly, when every node already has the plan" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.controller_status("20261207-r2", "h2", complete: true)
+      cluster.nodes = [cluster.node("master1", "h2"), cluster.node("worker1", "h2")]
+
+      cluster.plan_object.wait(rollout(previous: "20261207"))
+
+      cluster.polls.should eq(0)
+      cluster.output.to_s.should be_empty
+    end
+
+    it "reports each node as it finishes, then the total" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.plan = JSON.parse({spec: {version: "20261207-r2"}, status: {latestVersion: "20261130-r1", latestHash: "old-hash"}}.to_json)
+      cluster.nodes = [cluster.node("master1", "old-hash"), cluster.node("worker1", "old-hash")]
+      cluster.on_poll = Proc(Int32, Nil).new do |poll|
+        case poll
+        when 1 then cluster.controller_status("20261207-r2", "h2", ["master1"])
+        when 2
+          cluster.upgrade("master1", "h2")
+          cluster.controller_status("20261207-r2", "h2", ["worker1"])
+        when 3
+          cluster.upgrade("worker1", "h2")
+          cluster.controller_status("20261207-r2", "h2", complete: true)
+        end
+      end
+
+      cluster.plan_object.wait(rollout)
+
+      output = cluster.output.to_s
+      output.scan("is on master1").size.should eq(1)
+      output.should contain("Upgrading runsc to 20261207 on master1...")
+      output.should contain("runsc 20261207 is on master1 (1 of 2)")
+      output.should contain("Upgrading runsc to 20261207 on worker1...")
+      output.should contain("runsc 20261207 is on worker1 (2 of 2)")
+      output.should contain("runsc 20261207 is on all 2 nodes")
+    end
+
+    it "does not count a node labelled for the previous version as upgraded" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.plan = JSON.parse({spec: {version: "20261207-r2"}, status: {latestVersion: "20261130-r1", latestHash: "h1"}}.to_json)
+      cluster.nodes = [cluster.node("master1", "h1")]
+      cluster.on_poll = Proc(Int32, Nil).new do |poll|
+        cluster.controller_status("20261207-r2", "h2") if poll == 2
+        cluster.upgrade("master1", "h2") if poll == 3
+      end
+
+      cluster.plan_object.wait(rollout(["master1"]))
+
+      cluster.polls.should eq(3)
+    end
+
+    it "stops on a failed job, naming the node, with its log and the way back" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261200-r2")
+      cluster.controller_status("20261207-r2", "h2", ["worker1"])
+      cluster.nodes = [cluster.node("master1", "h2"), cluster.node("worker1", "old")]
+      cluster.jobs = [cluster.job("worker1", "20261207-r2", failed: true)]
+
+      error = expect_raises(Kubernetes::GVisorPlan::Error) do
+        cluster.plan_object.wait(rollout)
+      end
+
+      message = error.message.to_s
+      message.should contain("The gVisor upgrade to 20261207 failed on worker1.")
+      message.should contain("check addons.gvisor.version")
+      message.should contain("worker1 stays cordoned and the nodes after it were not touched")
+      message.should contain("set addons.gvisor.version to 20261130 and run create again")
+      message.should contain("kubectl -n system-upgrade delete plan gvisor, then kubectl uncordon the node")
+      cluster.calls.should contain(["logs", "-n", "system-upgrade", "job/apply-gvisor-on-worker1-with-abcde", "-c", "upgrade", "--tail=15", "--request-timeout=15s"])
+    end
+
+    it "ignores a failed job of an earlier rollout" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.controller_status("20261207-r2", "h2", complete: true)
+      cluster.nodes = [cluster.node("worker1", "h2")]
+      cluster.jobs = [cluster.job("worker1", "20200101-r1", failed: true)]
+
+      cluster.plan_object.wait(rollout(["worker1"]))
+    end
+
+    it "stops when no node finishes for the stall timeout" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.controller_status("20261207-r2", "h2", ["worker1"])
+      cluster.nodes = [cluster.node("worker1", "old")]
+
+      expect_raises(Kubernetes::GVisorPlan::Error, /No node finished the gVisor upgrade to 20261207 in 15 minutes; still waiting for worker1/) do
+        cluster.plan_object.wait(rollout(["worker1"]))
+      end
+      cluster.polls.should be > 100
+    end
+
+    it "does not wait for nodes removed since apply, nor for nodes that are not Ready" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.controller_status("20261207-r2", "h2")
+      cluster.nodes = [cluster.node("master1", "h2"), cluster.node("worker2", "old", ready: false)]
+
+      cluster.plan_object.wait(rollout(["master1", "worker1", "worker2"]))
+
+      cluster.polls.should eq(0)
+      cluster.output.to_s.should contain("Not upgraded yet because they are not Ready: worker2. The plan upgrades them once they are back.")
+    end
+
+    it "lists the gVisor pods that started before their node was upgraded" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.controller_status("20261207-r2", "h2", complete: true)
+      cluster.nodes = [cluster.node("worker1", "h2")]
+      cluster.jobs = [cluster.job("worker1", "20261207-r2", completed: "2026-12-11T20:30:00Z"),
+                      cluster.job("worker1", "20261130-r1", completed: "2026-12-01T10:00:00Z")]
+      cluster.pods = {"worker1" => [
+        cluster.pod("apps", "sandboxed-old", "2026-12-11T20:00:00Z"),
+        cluster.pod("apps", "sandboxed-new", "2026-12-11T20:31:00Z"),
+        cluster.pod("apps", "plain-old", "2026-12-11T20:00:00Z", runtime_class: nil),
+      ]}
+
+      cluster.plan_object.wait(rollout(["worker1"]))
+
+      cluster.output.to_s.should contain("1 gVisor pod keeps the runsc build of 20261130 until restarted: apps/sandboxed-old. " \
+                                         "Restart their workloads (kubectl rollout restart) to move them to 20261207.")
+    end
+
+    it "lists no pods when the date did not change" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+      cluster.controller_status("20261207-r2", "h2", complete: true)
+      cluster.nodes = [cluster.node("worker1", "h2")]
+      cluster.jobs = [cluster.job("worker1", "20261207-r2", completed: "2026-12-11T20:30:00Z")]
+      cluster.pods = {"worker1" => [cluster.pod("apps", "sandboxed-old", "2026-12-11T20:00:00Z")]}
+
+      cluster.plan_object.wait(rollout(["worker1"], previous: "20261207"))
+
+      cluster.output.to_s.should_not contain("keeps the runsc build")
+    end
+  end
+
+  describe "#remove" do
+    it "deletes an existing plan" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+
+      cluster.plan_object.remove
+
+      cluster.deleted.should be_true
+      cluster.output.to_s.should contain("Removed the gVisor upgrade plan, since addons.gvisor is disabled")
+    end
+
+    it "only reads when there is no plan, or the cluster cannot be read" do
+      [false, true].each do |unreachable|
+        cluster = FakeCluster.new
+        cluster.unreachable = unreachable
+
+        cluster.plan_object.remove
+
+        cluster.deleted.should be_false
+        cluster.output.to_s.should be_empty
+      end
+    end
+  end
+
+  describe "#complete?" do
+    it "is true only when the controller has applied the plan's current version everywhere" do
+      cluster = FakeCluster.new
+      cluster.plan_object.complete?.should be_false
+
+      existing_plan(cluster, "20261207-r2")
+      cluster.plan_object.complete?.should be_true
+
+      cluster.controller_status("20261130-r1", "h1", complete: true)
+      cluster.plan_object.complete?.should be_false
+    end
+  end
+end

@@ -88,7 +88,7 @@ class Configuration::Validators::CreateSettings
 
     Configuration::Validators::AddonsConfig::ClusterAutoscaler.new(errors, settings.addons.cluster_autoscaler).validate
 
-    Configuration::Validators::AddonsConfig::GVisor.new(errors, settings.addons.gvisor).validate
+    Configuration::Validators::AddonsConfig::GVisor.new(errors, settings.addons.gvisor, settings.addons.system_upgrade_controller).validate
 
     Configuration::Validators::JoinViaApiServerHostname.new(errors, settings).validate
 

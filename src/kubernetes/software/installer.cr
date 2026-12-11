@@ -84,7 +84,21 @@ class Kubernetes::Software::Installer
     end
   end
 
+  # After the System Upgrade Controller, whose Plan resource the gVisor upgrade plan is.
   private def install_gvisor_if_enabled
-    Kubernetes::Software::GVisor.new(@configuration, @settings).install if @settings.addons.gvisor.enabled?
+    if @settings.addons.gvisor.enabled?
+      gvisor.install
+    else
+      gvisor.remove_upgrade_plan
+    end
+  end
+
+  # At the end of create, so the nodes that join in this run are not held up by it.
+  def wait_for_gvisor_rollout
+    gvisor.wait_for_rollout if @settings.addons.gvisor.enabled?
+  end
+
+  private getter gvisor : Kubernetes::Software::GVisor do
+    Kubernetes::Software::GVisor.new(@configuration, @settings)
   end
 end
