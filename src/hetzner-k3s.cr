@@ -9,6 +9,7 @@ require "./cluster/upgrade"
 require "./cluster/run"
 require "./kubernetes/cli_version_record"
 require "./update_check"
+require "./gvisor_releases"
 
 module Hetzner::K3s
   class CLI < Admiral::Command
@@ -91,6 +92,8 @@ module Hetzner::K3s
         # Before Cluster::Create.new, which already creates the network, SSH key and placement groups.
         skip_question = flags.force || flags.skip_version_check_if_unreachable
         exit 1 unless Kubernetes::CliVersionRecord.new(configuration).verify(skip_question)
+        gvisor = configuration.settings.addons.gvisor
+        ::GVisorReleases.notify(gvisor.version, enabled: gvisor.enabled?, skip: flags.skip_update_check)
         Cluster::Create.new(configuration: configuration, force: flags.force, dry_run: flags.dry_run).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
       end
@@ -179,10 +182,23 @@ module Hetzner::K3s
     end
 
     class Releases < Admiral::Command
-      define_help description: "List the available k3s releases"
+      define_help description: "List the available k3s releases, or the gVisor ones with --gvisor"
+
+      define_flag gvisor : Bool,
+        description: "List the gVisor releases addons.gvisor.version can take instead",
+        long: "gvisor",
+        required: false,
+        default: false
 
       def run
         ::Hetzner::K3s::CLI.print_banner
+
+        if flags.gvisor
+          puts "Available gVisor releases, newest first. Set addons.gvisor.version to the date; the newest build of that date is installed:"
+          ::GVisorReleases.listing(::GVisorReleases.fetch).each { |line| puts line }
+          puts "Release notes: #{::GVisorReleases::RELEASES_PAGE}"
+          return
+        end
 
         puts "Available k3s releases:"
 
@@ -268,7 +284,7 @@ module Hetzner::K3s
     register_sub_command create : Create, description: "Create a cluster"
     register_sub_command delete : Delete, description: "Delete a cluster"
     register_sub_command upgrade : Upgrade, description: "Upgrade a cluster to a new version of k3s"
-    register_sub_command releases : Releases, description: "List the available k3s releases"
+    register_sub_command releases : Releases, description: "List the available k3s releases, or the gVisor ones with --gvisor"
     register_sub_command run : RunCmd, description: "Run a command or script on all nodes in the cluster"
 
     def run

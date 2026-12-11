@@ -124,8 +124,12 @@ fi
 # Create k3s directories
 mkdir -p /etc/rancher/k3s{% if gvisor_enabled == "true" %}
 
-# gVisor (runsc) is an opt-in extra containerd runtime. apt-get is the only supported path, so a
-# node without it stops here instead of later, when a pod first asks for the runtime.
+# gVisor (runsc) is an opt-in extra containerd runtime from the gVisor apt repository. "latest"
+# installs the build on the repository's release channel, and only where runsc is missing, so a
+# re-run of create never upgrades a node. A release date (20261207, or 20261207.3) selects that
+# release's own channel, which keeps the release and its point fixes after newer releases ship, and
+# moves the node to that channel's build in either direction. apt-get is the only supported path, so
+# a node without it stops here instead of later, when a pod first asks for the runtime.
 GVISOR_VERSION="{{ gvisor_version }}"
 
 if ! command -v apt-get >/dev/null 2>&1; then
@@ -133,15 +137,51 @@ if ! command -v apt-get >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Installing gVisor (runsc $GVISOR_VERSION)..." 2>&1 | tee -a /var/log/hetzner-k3s.log
+if [ "$GVISOR_VERSION" = "latest" ] && command -v runsc >/dev/null 2>&1; then
+  echo "gVisor (runsc) is already installed and addons.gvisor.version is latest, so it is left as it is" 2>&1 | tee -a /var/log/hetzner-k3s.log
+else
+  if [ "$GVISOR_VERSION" = "latest" ]; then
+    GVISOR_CHANNEL=release
+  else
+    GVISOR_CHANNEL="${GVISOR_VERSION%%.*}"
+  fi
 
-apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y apt-transport-https ca-certificates curl gnupg
-curl --proto '=https' --proto-redir '=https' -fsSL https://gvisor.dev/archive.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | tee /etc/apt/sources.list.d/gvisor.list > /dev/null
-apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "runsc=$GVISOR_VERSION"
+  echo "Installing gVisor (runsc from the $GVISOR_CHANNEL channel)..." 2>&1 | tee -a /var/log/hetzner-k3s.log
+
+  apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y apt-transport-https ca-certificates curl gnupg
+  curl --proto '=https' --proto-redir '=https' -fsSL https://gvisor.dev/archive.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases $GVISOR_CHANNEL main" | tee /etc/apt/sources.list.d/gvisor.list > /dev/null
+  apt-get update
+
+  # Debian and Ubuntu ship an older runsc of their own, so the build is read from the gVisor channel
+  # alone and installed by version. --allow-downgrades lets a pin to an earlier release take effect.
+  GVISOR_BUILD=$(apt-cache madison runsc | awk -v channel="$GVISOR_CHANNEL" '$5 ~ /storage\.googleapis\.com\/gvisor\/releases/ && $6 == (channel "/main") { print $3; exit }')
+
+  # A date that is not a gVisor release leaves a source without a Release file, which would make
+  # every later apt-get update on the node fail, so the source goes before the script stops. An
+  # outage of the repository or a failed download of its signing key also leaves no build, so the
+  # channel's Release file tells the two apart: only a 404 means the date is wrong.
+  if [ -z "$GVISOR_BUILD" ]; then
+    rm -f /etc/apt/sources.list.d/gvisor.list
+    GVISOR_RELEASE_STATUS=$(curl --proto '=https' --proto-redir '=https' -s -o /dev/null -w '%{http_code}' "https://storage.googleapis.com/gvisor/releases/dists/$GVISOR_CHANNEL/Release")
+    if [ "$GVISOR_RELEASE_STATUS" = "404" ]; then
+      echo "ERROR: the gVisor apt channel $GVISOR_CHANNEL does not exist; check addons.gvisor.version" 2>&1 | tee -a /var/log/hetzner-k3s.log
+    else
+      echo "ERROR: runsc could not be read from the gVisor apt channel $GVISOR_CHANNEL: the node could not reach the gVisor repository or its signing key (the channel's Release file answered HTTP status $GVISOR_RELEASE_STATUS, 000 meaning no answer); see the apt-get update output above" 2>&1 | tee -a /var/log/hetzner-k3s.log
+    fi
+    exit 1
+  fi
+
+  echo "Installing runsc $GVISOR_BUILD" 2>&1 | tee -a /var/log/hetzner-k3s.log
+
+  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "runsc=$GVISOR_BUILD"; then
+    echo "ERROR: gVisor (runsc $GVISOR_BUILD) could not be installed" 2>&1 | tee -a /var/log/hetzner-k3s.log
+    exit 1
+  fi
+fi
 
 if ! command -v runsc >/dev/null 2>&1; then
-  echo "ERROR: gVisor (runsc $GVISOR_VERSION) could not be installed" 2>&1 | tee -a /var/log/hetzner-k3s.log
+  echo "ERROR: gVisor (runsc) could not be installed" 2>&1 | tee -a /var/log/hetzner-k3s.log
   exit 1
 fi
 

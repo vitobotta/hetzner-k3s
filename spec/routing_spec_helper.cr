@@ -122,7 +122,8 @@ module RoutingSpec
   # and `unit_present` pre-seed the registries file and the k3s-agent unit of a node that already
   # exists; `extra_stubs` adds shell functions for a script that calls commands the stubs above do not
   # cover (a package manager, for example), and `containerd_template` pre-seeds the containerd config
-  # template that the gVisor addon compares against.
+  # template that the gVisor addon compares against. `apt_source` in the result is the gVisor apt
+  # source line the script wrote, if any.
   def self.install(script, host_ips = "192.0.2.10 10.10.0.10", addresses = "2: eth0 inet 192.0.2.10/24\n3: vpn0 inet 10.10.0.10/24\n4: enp7s0 inet 10.20.0.5/32\n", agent_state = "active", installer_exit = 0, allow_sleep = false, start_exit = 0, shell = "bash", registries : String? = nil, unit_present = false, download_fails = false, extra_stubs = "", containerd_template : String? = nil)
     directory = File.tempname("routing-install-spec")
     Dir.mkdir(directory)
@@ -134,6 +135,7 @@ module RoutingSpec
         .gsub("/var/log/hetzner-k3s.log", "#{directory}/install.log")
         .gsub("/usr/local/bin/hetzner-k3s-metadata-guard", "#{directory}/metadata-guard")
         .gsub("/etc/systemd/system/hetzner-k3s-metadata-guard.service", "#{directory}/metadata-guard.service")
+        .gsub("/etc/apt/sources.list.d/gvisor.list", "#{directory}/gvisor.list")
       Dir.mkdir("#{directory}/k3s")
       Dir.mkdir_p("#{directory}/k3s-var/agent/etc/containerd")
       File.write("#{directory}/k3s-var/agent/etc/containerd/config.toml.tmpl", containerd_template) if containerd_template
@@ -158,6 +160,7 @@ module RoutingSpec
         curl() {
           case "$*" in
             *169.254.169.254*) echo 123 ;;
+            */gvisor/releases/dists/*) printf '%s' "${TEST_GVISOR_RELEASE_STATUS:-404}" ;;
             *get.k3s.io*)
               if [ "$TEST_DOWNLOAD_FAILS" = true ]; then return 22; fi
               while [ $# -gt 0 ]; do
@@ -202,7 +205,9 @@ module RoutingSpec
       written_containerd_template = File.exists?(containerd_template_path) ? File.read(containerd_template_path) : nil
       marker_path = "#{directory}/initialized"
       initialized = File.exists?(marker_path) ? File.read(marker_path) : nil
-      {success: status.success?, args: args, output: output.to_s, calls: calls, initialized: initialized, registries: registries, containerd_template: written_containerd_template}
+      apt_source_path = "#{directory}/gvisor.list"
+      apt_source = File.exists?(apt_source_path) ? File.read(apt_source_path) : nil
+      {success: status.success?, args: args, output: output.to_s, calls: calls, initialized: initialized, registries: registries, containerd_template: written_containerd_template, apt_source: apt_source}
     ensure
       FileUtils.rm_rf(directory)
     end

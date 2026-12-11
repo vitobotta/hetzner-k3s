@@ -1,5 +1,33 @@
 # Important Upgrade Notes
 
+## gVisor Installs Again After a New Release - Friday, December 11, 2026
+
+Up to v2.25.1, `addons.gvisor.version` named an exact runsc build (`20261116.0` by default), but the install looked for it on the gVisor apt repository's `release` channel, which only ever lists the newest release. Once gVisor published 20261207, setup failed with `gVisor (runsc 20261116.0) could not be installed` on every new node, autoscaled ones included. Nodes that already had runsc kept working, because the install check only looked for the command.
+
+`version` now takes a release date or `latest`:
+
+- A release date installs from that release's own apt channel, which keeps serving it after newer releases ship, and every `create` moves the masters and cloud workers to that release's build. A point suffix such as `.0` is accepted and ignored. The default is now `"20261207"`, and later hetzner-k3s releases move it forward as gVisor ships fixes.
+- `latest` installs the newest gVisor release on a node that has no runsc and leaves an installed runsc alone.
+
+Any other value is now rejected by `create`.
+
+**The next `create` upgrades runsc.** 20261116.0, the build every node got until now, lacks three systrap fixes that gVisor shipped in [20261130.0](https://github.com/gvisor/gvisor/releases/tag/release-20261130.0): [#18072](https://github.com/gvisor/gvisor/pull/18072), [#18073](https://github.com/gvisor/gvisor/pull/18073) and [#18074](https://github.com/gvisor/gvisor/pull/18074). Each credits an external security researcher, and gVisor has published no advisory for them, so the release notes are the only description. On a cluster with `addons.gvisor.enabled: true`:
+
+- Without `version` in the config, `create` upgrades runsc on the masters and cloud workers to 20261207, on all of them at the same time. Nothing restarts: k3s keeps running, and gVisor pods keep running on the build they started with. Restart the gVisor workloads afterwards with `kubectl rollout restart` so they move to the new build. New nodes get 20261207 too, autoscaled ones once `create` has refreshed the autoscaler's node configuration.
+- With `version: "20261116.0"` or `"20261116"`, the masters and cloud workers switch their apt source to the `20261116` channel and nothing is upgraded. Remove the line, or set a current date, to get the fixes.
+- With `version: latest`, nodes that already have runsc are left as they are.
+- The containerd template does not change, so k3s does not restart on any node.
+
+`create` does not reach existing autoscaled nodes (unless `synchronise_autoscaled_nodes` is true) or initialized external nodes, and it does not upgrade nodes set to `latest`. Upgrade those with:
+
+```bash
+hetzner-k3s run --config cluster.yaml --command "sudo apt-get update && sudo apt-get install -y --only-upgrade runsc"
+```
+
+To try the new build on one node first, run that command with `--instance <node name>`, start a gVisor pod on that node, and only then run `create`.
+
+To follow later releases, `hetzner-k3s releases --gvisor` lists the gVisor release dates, and `create` now prints one line when gVisor is enabled and releases newer than `version` exist.
+
 ## Node Services Connect to the API Servers Directly - Thursday, December 10, 2026
 
 v2.25.0 made two node services read from the Kubernetes API with the kubelet credential: the local firewall reads the node address ConfigMap every 10 seconds, and on Flannel clusters the metadata guard lists the node's hcloud-csi pods every 5 seconds. On a worker that kubeconfig points at the k3s agent load balancer on `127.0.0.1:6444`, which does not pass a client's close on to the server ([k3s-io/k3s#14900](https://github.com/k3s-io/k3s/issues/14900): every release since v1.32.0, v1.31.4, v1.30.8 and v1.29.12, and still in v1.35.11, v1.36.7 and v1.37.3). Each of those short-lived requests therefore left a connection open on a master. With a few dozen workers, k3s on the masters gains tens of thousands of goroutines and open files an hour and grows until the server runs out of memory and restarts, usually one master after the other, which shows up as etcd member alerts. A master's own services were never affected, since its kubeconfig points at its local API server.
@@ -159,7 +187,7 @@ The runtime is installed by the node setup scripts, and the containerd template 
 
 External nodes are not re-provisioned: hetzner-k3s skips the setup script on a node that is already initialized and prints a warning. Install runsc there by hand and restart `k3s-agent`, or re-initialize the node.
 
-Two more things to know before turning it on: the apt install requires a Debian or Ubuntu image and stops with an error on any other image, and `version` pins the runsc build rather than following the rolling repository.
+Two more things to know before turning it on: the apt install requires a Debian or Ubuntu image and stops with an error on any other image, and `version` chooses the runsc build (see [gVisor Installs Again After a New Release](#gvisor-installs-again-after-a-new-release-friday-december-11-2026)).
 
 ## Private API Load Balancer Restarts k3s Once - Wednesday, November 18, 2026
 
