@@ -153,6 +153,8 @@ hetzner-k3s connects to the nodes over their public IPv6 address when public IPv
 
 4. **Check the node image.** The runsc package comes from the gVisor apt repository, so only Debian and Ubuntu images are supported. The setup script stops with an error on any other image, which means `create` would have failed before the cluster was built.
 
+5. **Setup stopped while installing runsc.** `the gVisor apt channel <date> has no runsc build` means `addons.gvisor.version` names a date that is not a gVisor release; check it against the [gVisor releases](https://github.com/google/gvisor/releases), or use `latest`. `gVisor (runsc <build>) could not be installed` is an apt failure on the node: the lines before it in `/var/log/hetzner-k3s.log` or the cloud-init output show the reason.
+
 ### Storage Issues
 
 **Symptoms**: PVCs stuck in `Pending` state, pods can't mount volumes

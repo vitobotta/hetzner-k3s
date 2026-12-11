@@ -201,7 +201,7 @@ worker_node_pools:
 #     enabled: true # Fast p2p distribution of container images between nodes for faster pod startup (default true). Set to false if your k3s version does not support it. You can find more information at https://docs.k3s.io/installation/registry-mirror
 #   gvisor:
 #     enabled: false # Adds the gVisor (runsc) container runtime next to runc and a "gvisor" RuntimeClass. Debian and Ubuntu images only. See "Sandboxed workloads with gVisor" below.
-#     version: "20261116.0" # runsc build installed from the gVisor apt repository. Pinned on purpose; the repository itself is rolling.
+#     version: "latest" # runsc build from the gVisor apt repository: "latest" (default) or a release date such as "20261207" to pin one release.
 
 protect_against_deletion: true # prevents accidental deletion of the cluster with the "hetzner-k3s delete" command
 
@@ -427,7 +427,7 @@ gVisor adds a second container runtime to every node: pods that ask for it run u
 addons:
   gvisor:
     enabled: true
-    # version: "20261116.0" # runsc build from the gVisor apt repository
+    # version: "latest" # or a gVisor release date such as "20261207"
 ```
 
 Workloads opt in individually:
@@ -442,7 +442,7 @@ Pods that leave `runtimeClassName` unset keep using runc, so the rest of the clu
 Points to keep in mind:
 
 - **Debian and Ubuntu images only.** `runsc` comes from the `.deb` the gVisor project publishes, and there is no RPM. Setup stops with an error on any other image instead of finishing without the runtime. External node pools already require a Debian-based OS.
-- **`version` pins the build.** The gVisor apt repository has a single rolling component, so an unpinned install would upgrade `runsc` on every node at every `create`. Bump `version` when you want a newer build.
+- **`version` chooses the build.** `runsc` comes from the gVisor apt repository, not from the Debian or Ubuntu archive, whose `runsc` is years older. With `latest`, the default, a node gets the newest gVisor release when it is set up, and `create` never upgrades `runsc` on a node that already has it. Nodes set up at different times can therefore run different builds. To give every node the same build, set `version` to a release date from the [gVisor releases](https://github.com/google/gvisor/releases), for example `"20261207"`. Each release has its own apt channel, which keeps serving it after newer releases ship and also carries its point fixes. apt cannot pick a point release, so a suffix such as `.3` is accepted and ignored, and the channel's newest point release is installed. With a date set, every `create` moves the masters and cloud workers to that channel's build, upgrading or downgrading `runsc` as needed. gVisor pods that were already running keep the build they started with until they are restarted.
 - **It costs disk and memory on every node.** The package is about 87 MB compressed and roughly 250 MB installed, and every sandboxed pod keeps a second kernel in memory.
 - **The template is the version 2 containerd format.** k3s prefers `config-v3.toml.tmpl` if a node has one, and otherwise falls back to `config.toml.tmpl`, which containerd 2.x still reads, so this works across the k3s versions the tool supports. The runtime section is the same in both formats.
 - **With Cilium, services need `socketLB.hostNamespaceOnly`.** hetzner-k3s sets it whenever gVisor is enabled; without it, sandboxed pods cannot reach ClusterIP services or DNS. See [Cilium and gVisor](#cilium-and-gvisor).
@@ -452,8 +452,12 @@ Points to keep in mind:
 ```bash
 apt-get update && apt-get install -y apt-transport-https ca-certificates curl gnupg
 curl -fsSL https://gvisor.dev/archive.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | tee /etc/apt/sources.list.d/gvisor.list > /dev/null
-apt-get update && apt-get install -y "runsc=20261116.0"
+# "release" for the newest release, or the release date you set in addons.gvisor.version, such as 20261207
+GVISOR_CHANNEL=release
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases $GVISOR_CHANNEL main" | tee /etc/apt/sources.list.d/gvisor.list > /dev/null
+apt-get update
+# Install the gVisor build, not the older runsc of the distribution's own archive
+apt-get install -y "runsc=$(apt-cache madison runsc | awk '$5 ~ /gvisor/ { print $3; exit }')"
 ```
 
 Then add the runtime to the containerd template and restart the agent:
