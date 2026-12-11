@@ -6,7 +6,7 @@ Up to v2.25.1, `addons.gvisor.version` named an exact runsc build (`20261116.0` 
 
 `version` now takes `latest` or a release date:
 
-- `latest` is the new default. It installs the newest gVisor release on a node that has no runsc and leaves runsc alone on a node that has it, so `create` never upgrades a running node.
+- `latest` is the new default. It installs the newest gVisor release on a node that has no runsc and leaves runsc alone on a node that has it, so `create` never upgrades a running node. A manual `apt upgrade` on the node still moves runsc to the newest release; `unattended-upgrades` does not, since it only takes the distribution's security updates by default.
 - A release date (`"20261207"`, or `"20261116.0"` as before, since a point suffix is ignored) installs from that release's own apt channel, which keeps serving it after newer releases ship. Every `create` moves the masters and cloud workers to that channel's build.
 
 Any other value is now rejected by `create`.
