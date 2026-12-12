@@ -130,12 +130,16 @@ class GVisorReleases
     releases.select { |release| release.date > date }
   end
 
-  # One line per release date, newest first, since a date is what the configuration takes.
-  def self.listing(releases : Array(Release), default : String = Configuration::Models::AddonsConfig::GVisor::DEFAULT_VERSION) : Array(String)
+  # One line per release date, newest first, since a date is what the configuration takes. `cluster`
+  # is the date of a cluster's gVisor upgrade plan, when the listing was asked for one.
+  def self.listing(releases : Array(Release), default : String = Configuration::Models::AddonsConfig::GVisor::DEFAULT_VERSION, cluster : String? = nil) : Array(String)
     releases.group_by(&.date).map do |date, builds|
       newest = builds.max_by(&.point)
+      notes = [] of String
+      notes << "this cluster" if date == cluster
+      notes << "default of this hetzner-k3s version" if date == default.split(".").first
       line = "#{date}  newest build #{newest.build}, published #{newest.published}"
-      date == default.split(".").first ? "#{line}  (default of this hetzner-k3s version)" : line
+      notes.empty? ? line : "#{line}  (#{notes.join(", ")})"
     end
   end
 

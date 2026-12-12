@@ -94,6 +94,13 @@ module Hetzner::K3s
         exit 1 unless Kubernetes::CliVersionRecord.new(configuration).verify(skip_question)
         gvisor = configuration.settings.addons.gvisor
         ::GVisorReleases.notify(gvisor.version, enabled: gvisor.enabled?, skip: flags.skip_update_check)
+        # Before any node script is generated: they install the date settled on here.
+        begin
+          Kubernetes::Software::GVisor.resolve_version(gvisor, -> { Kubernetes::Software::GVisor.plan_version(configuration.kubeconfig_path) })
+        rescue ex : Kubernetes::GVisorPlan::Error
+          STDERR.puts "[gVisor] #{ex.message}"
+          exit 1
+        end
         Cluster::Create.new(configuration: configuration, force: flags.force, dry_run: flags.dry_run).run
         ::Hetzner::K3s::CLI.print_sponsor_message unless flags.quiet
       end
@@ -190,13 +197,20 @@ module Hetzner::K3s
         required: false,
         default: false
 
+      define_flag configuration_file_path : String,
+        description: "With --gvisor, mark the release the cluster of this configuration file is on",
+        long: "config",
+        short: "c",
+        required: false
+
       def run
         ::Hetzner::K3s::CLI.print_banner
 
         if flags.gvisor
           releases = ::GVisorReleases.available
+          cluster_date = flags.configuration_file_path.try { |path| cluster_gvisor_date(path) }
           puts "Available gVisor releases, newest first. Set addons.gvisor.version to the date; the newest build of that date is installed:"
-          ::GVisorReleases.listing(releases).each { |line| puts line }
+          ::GVisorReleases.listing(releases, cluster: cluster_date).each { |line| puts line }
           puts "Release notes: #{::GVisorReleases::RELEASES_PAGE}"
           return
         end
@@ -206,6 +220,25 @@ module Hetzner::K3s
         ::K3s.available_releases.each do |release|
           puts release
         end
+      end
+
+      # The release date of the cluster's gVisor upgrade plan, nil (with a line saying why) when
+      # there is none or it cannot be read.
+      private def cluster_gvisor_date(path : String) : String?
+        kubeconfig_path = Configuration::Loader.new(path, nil, false).kubeconfig_path
+        plan = Kubernetes::GVisorPlan.new(kubeconfig_path)
+        date = Kubernetes::GVisorPlan.date_of(plan.current_version)
+
+        if date.nil?
+          puts "The cluster has no gVisor upgrade plan, so its release is not marked below."
+        elsif !plan.complete?
+          puts "The cluster's gVisor upgrade plan for #{date} has not reached every node yet."
+        end
+
+        date
+      rescue ex : Kubernetes::GVisorPlan::Error
+        puts "#{ex.message} The cluster's release is not marked below."
+        nil
       end
     end
 

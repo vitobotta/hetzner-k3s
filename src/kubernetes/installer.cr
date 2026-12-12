@@ -86,6 +86,13 @@ class Kubernetes::Installer
     switch_to_context(default_context)
   end
 
+  # Called by create once every node has joined and the node pools are reconciled: the rollout waits
+  # only for the nodes that existed when the plan was applied, since the new ones were set up by this
+  # run with the same build, and a failed node must not keep the rest of create from running.
+  def wait_for_gvisor_rollout
+    @software_installer.wait_for_gvisor_rollout
+  end
+
   # The nodes may read the address list before any of them runs the firewall that reads it, and
   # the workers wait for the first list after the addons (the publisher needs the hcloud Secret).
   private def set_up_firewall_and_software

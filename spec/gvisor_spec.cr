@@ -52,10 +52,11 @@ private def gvisor_apt_stubs(madison : Array(String), install_fails = false, run
     SH
 end
 
-private def gvisor_validator_errors(version : String, enabled = true) : Array(String)
+private def gvisor_validator_errors(version : String, enabled = true, upgrade_controller = true) : Array(String)
   errors = [] of String
   model = Configuration::Models::AddonsConfig::GVisor.new(enabled, version)
-  Configuration::Validators::AddonsConfig::GVisor.new(errors, model).validate
+  controller = Configuration::Models::AddonsConfig::SystemUpgradeController.from_yaml("enabled: #{upgrade_controller}")
+  Configuration::Validators::AddonsConfig::GVisor.new(errors, model, controller).validate
   errors
 end
 
@@ -106,6 +107,13 @@ describe Configuration::Validators::AddonsConfig::GVisor do
     gvisor_validator_errors("release", enabled: false).should be_empty
   end
 
+  it "needs the System Upgrade Controller, which upgrades runsc on the nodes" do
+    errors = gvisor_validator_errors("latest", upgrade_controller: false)
+
+    errors.should eq(["addons.gvisor needs addons.system_upgrade_controller.enabled: true, since the System Upgrade Controller is what upgrades runsc on the nodes"])
+    gvisor_validator_errors("latest", enabled: false, upgrade_controller: false).should be_empty
+  end
+
   it "runs from the create settings validator" do
     cache_path = File.expand_path("#{ENV["HOME"]}/.hetzner-k3s/k3s-releases.yaml")
     unless File.exists?(cache_path) && Time.utc - File.info(cache_path).modification_time <= 7.days
@@ -148,22 +156,23 @@ describe "gVisor node scripts" do
 
     RoutingSpec.with_loader(gvisor_yaml) do |loader|
       script = RoutingSpec.worker_script(loader)
-      script.should contain(%(GVISOR_VERSION="#{default}"))
+      script.should contain(%(GVISOR_CHANNEL="#{default}"))
 
       result = RoutingSpec.install(script, unit_present: true, registries: RoutingSpec.registries(loader),
-        extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC, channel_build], runsc_present: true))
+        extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC, channel_build]))
 
       result[:success].should be_true
       result[:apt_source].as(String).should contain("https://storage.googleapis.com/gvisor/releases #{default} main")
-      result[:calls].should contain("apt-get install -y --allow-downgrades runsc=#{default}.3")
+      result[:calls].should contain("apt-get install -y runsc=#{default}.3")
     end
   end
 
-  it "renders the version and registers the containerd runtime" do
+  it "renders the channel of the configured date and registers the containerd runtime" do
     RoutingSpec.with_loader(gvisor_yaml(version: "20250101.0")) do |loader|
       [RoutingSpec.worker_script(loader), RoutingSpec.master_script(loader)].each do |script|
-        script.should contain(%(GVISOR_VERSION="20250101.0"))
-        script.should contain(%(apt-get install -y --allow-downgrades "runsc=$GVISOR_BUILD"))
+        script.should contain(%(GVISOR_CHANNEL="20250101"))
+        script.should_not contain("--allow-downgrades")
+        script.should contain(%(apt-get install -y "runsc=$GVISOR_BUILD"))
         script.should contain(%([plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]))
         script.should contain("command -v apt-get")
         script.should contain("containerd_changed=false")
@@ -231,7 +240,7 @@ describe "gVisor node scripts" do
 
           result[:success].should be_true
           result[:apt_source].as(String).should contain("https://storage.googleapis.com/gvisor/releases release main")
-          result[:calls].should contain("apt-get install -y --allow-downgrades runsc=20261207.3")
+          result[:calls].should contain("apt-get install -y runsc=20261207.3")
           result[:calls].none?(&.includes?("0.0~20230807")).should be_true
           result[:calls].none?(&.includes?("99990101.0")).should be_true
           result[:containerd_template].as(String).should contain(%(runtime_type = "io.containerd.runsc.v1"))
@@ -240,27 +249,47 @@ describe "gVisor node scripts" do
     end
   end
 
-  it "leaves an installed runsc alone while the version is latest" do
-    RoutingSpec.with_loader(gvisor_yaml(version: "latest")) do |loader|
-      result = RoutingSpec.install(RoutingSpec.worker_script(loader), unit_present: true, registries: RoutingSpec.registries(loader),
-        extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC], runsc_present: true))
+  it "leaves an installed runsc to the upgrade plan, whatever the version" do
+    ["latest", "20261116"].each do |version|
+      RoutingSpec.with_loader(gvisor_yaml(version: version)) do |loader|
+        [RoutingSpec.worker_script(loader), RoutingSpec.master_script(loader)].each do |script|
+          result = RoutingSpec.install(script, unit_present: true, registries: RoutingSpec.registries(loader),
+            extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC, DATED_RUNSC], runsc_present: true), shell: "sh")
 
-      result[:success].should be_true
-      result[:output].should contain("addons.gvisor.version is latest, so it is left as it is")
-      result[:calls].none?(&.starts_with?("apt-get")).should be_true
-      result[:apt_source].should be_nil
+          result[:success].should be_true
+          result[:output].should contain("the gvisor plan of the System Upgrade Controller upgrades it")
+          result[:calls].none?(&.starts_with?("apt-get")).should be_true
+          result[:apt_source].should be_nil
+          result[:containerd_template].as(String).should contain(%(runtime_type = "io.containerd.runsc.v1"))
+        end
+      end
     end
   end
 
-  it "pins a release through its dated channel on a node that already has runsc, whatever the point suffix" do
+  it "installs the date create resolved for latest" do
+    RoutingSpec.with_loader(gvisor_yaml(version: "latest")) do |loader|
+      loader.settings.addons.gvisor.resolved_date = "20261116"
+      script = RoutingSpec.worker_script(loader)
+      script.should contain(%(GVISOR_CHANNEL="20261116"))
+
+      result = RoutingSpec.install(script, unit_present: true, registries: RoutingSpec.registries(loader),
+        extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC, DATED_RUNSC]))
+
+      result[:success].should be_true
+      result[:apt_source].as(String).should contain("https://storage.googleapis.com/gvisor/releases 20261116 main")
+      result[:calls].should contain("apt-get install -y runsc=20261116.1")
+    end
+  end
+
+  it "installs the channel's build whatever the point suffix of the configured date" do
     RoutingSpec.with_loader(gvisor_yaml(version: "20261116.0")) do |loader|
       [RoutingSpec.worker_script(loader), RoutingSpec.master_script(loader)].each do |script|
         result = RoutingSpec.install(script, unit_present: true, registries: RoutingSpec.registries(loader),
-          extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC, DATED_RUNSC], runsc_present: true))
+          extra_stubs: gvisor_apt_stubs([DISTRO_RUNSC, RELEASE_RUNSC, DATED_RUNSC]))
 
         result[:success].should be_true
         result[:apt_source].as(String).should contain("https://storage.googleapis.com/gvisor/releases 20261116 main")
-        result[:calls].should contain("apt-get install -y --allow-downgrades runsc=20261116.1")
+        result[:calls].should contain("apt-get install -y runsc=20261116.1")
         result[:calls].none?(&.includes?("runsc=20261207.3")).should be_true
       end
     end
@@ -299,10 +328,10 @@ describe "gVisor node scripts" do
     end
   end
 
-  it "stops when apt cannot install the build, even with an older runsc on the node" do
+  it "stops when apt cannot install the build" do
     RoutingSpec.with_loader(gvisor_yaml(version: "20261116")) do |loader|
       result = RoutingSpec.install(RoutingSpec.worker_script(loader), unit_present: true, registries: RoutingSpec.registries(loader),
-        extra_stubs: gvisor_apt_stubs([DATED_RUNSC], install_fails: true, runsc_present: true))
+        extra_stubs: gvisor_apt_stubs([DATED_RUNSC], install_fails: true))
 
       result[:success].should be_false
       result[:output].should contain("ERROR: gVisor (runsc 20261116.1) could not be installed")

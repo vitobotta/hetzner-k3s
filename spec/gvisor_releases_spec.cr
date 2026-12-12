@@ -78,6 +78,14 @@ describe GVisorReleases do
     lines[1].should eq("20261130  newest build 20261130.0, published 2026-12-02  (default of this hetzner-k3s version)")
   end
 
+  it "marks the release of the cluster next to the default" do
+    lines = GVisorReleases.listing(releases, default: "20261130", cluster: "20261130")
+    lines[1].should eq("20261130  newest build 20261130.0, published 2026-12-02  (this cluster, default of this hetzner-k3s version)")
+
+    lines = GVisorReleases.listing(releases, default: "20261130", cluster: "20261207")
+    lines[0].should eq("20261207  newest build 20261207.3, published 2026-12-10  (this cluster)")
+  end
+
   it "prints the newer release dates on create" do
     result = notify("20261116.0")
 

@@ -97,28 +97,23 @@ fi
 # Create k3s directories
 mkdir -p /etc/rancher/k3s{% if gvisor_enabled == "true" %}
 
-# gVisor (runsc) is an opt-in extra containerd runtime from the gVisor apt repository. "latest"
-# installs the build on the repository's release channel, and only where runsc is missing, so a
-# re-run of create never upgrades a node. A release date (20261207, or 20261207.3) selects that
-# release's own channel, which keeps the release and its point fixes after newer releases ship, and
-# moves the node to that channel's build in either direction. apt-get is the only supported path, so
-# a node without it stops here instead of later, when a pod first asks for the runtime.
-GVISOR_VERSION="{{ gvisor_version }}"
+# gVisor (runsc) is an opt-in extra containerd runtime from the gVisor apt repository. Every release
+# date (20261207) is an apt channel of its own, which keeps the release and its point fixes after
+# newer releases ship; create settles the date, "latest" included, before this script is generated.
+# A node without runsc installs that channel's build here. A node that has it is upgraded by the
+# gvisor plan of the System Upgrade Controller, one node at a time, so this script leaves it alone.
+# apt-get is the only supported path, so a node without it stops here instead of later, when a pod
+# first asks for the runtime.
+GVISOR_CHANNEL="{{ gvisor_channel }}"
 
 if ! command -v apt-get >/dev/null 2>&1; then
   echo "ERROR: addons.gvisor needs a Debian or Ubuntu image and this node has no apt-get" 2>&1 | tee -a /var/log/hetzner-k3s.log
   exit 1
 fi
 
-if [ "$GVISOR_VERSION" = "latest" ] && command -v runsc >/dev/null 2>&1; then
-  echo "gVisor (runsc) is already installed and addons.gvisor.version is latest, so it is left as it is" 2>&1 | tee -a /var/log/hetzner-k3s.log
+if command -v runsc >/dev/null 2>&1; then
+  echo "gVisor (runsc) is already installed; the gvisor plan of the System Upgrade Controller upgrades it" 2>&1 | tee -a /var/log/hetzner-k3s.log
 else
-  if [ "$GVISOR_VERSION" = "latest" ]; then
-    GVISOR_CHANNEL=release
-  else
-    GVISOR_CHANNEL="${GVISOR_VERSION%%.*}"
-  fi
-
   echo "Installing gVisor (runsc from the $GVISOR_CHANNEL channel)..." 2>&1 | tee -a /var/log/hetzner-k3s.log
 
   apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y apt-transport-https ca-certificates curl gnupg
@@ -127,7 +122,7 @@ else
   apt-get update
 
   # Debian and Ubuntu ship an older runsc of their own, so the build is read from the gVisor channel
-  # alone and installed by version. --allow-downgrades lets a pin to an earlier release take effect.
+  # alone and installed by version.
   GVISOR_BUILD=$(apt-cache madison runsc | awk -v channel="$GVISOR_CHANNEL" '$5 ~ /storage\.googleapis\.com\/gvisor\/releases/ && $6 == (channel "/main") { print $3; exit }')
 
   # A date that is not a gVisor release leaves a source without a Release file, which would make
@@ -147,7 +142,7 @@ else
 
   echo "Installing runsc $GVISOR_BUILD" 2>&1 | tee -a /var/log/hetzner-k3s.log
 
-  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "runsc=$GVISOR_BUILD"; then
+  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "runsc=$GVISOR_BUILD"; then
     echo "ERROR: gVisor (runsc $GVISOR_BUILD) could not be installed" 2>&1 | tee -a /var/log/hetzner-k3s.log
     exit 1
   fi

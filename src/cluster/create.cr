@@ -88,6 +88,8 @@ class Cluster::Create
 
     reconcile_node_pools
 
+    @kubernetes_installer.try(&.wait_for_gvisor_rollout)
+
     warn_if_not_protected
 
     print_access_instructions
@@ -134,6 +136,8 @@ class Cluster::Create
     puts
   end
 
+  @kubernetes_installer : Kubernetes::Installer?
+
   private def initiate_k3s_setup
     kubernetes_installer = Kubernetes::Installer.new(
       configuration,
@@ -141,6 +145,7 @@ class Cluster::Create
       ssh_client,
       autoscaling_worker_node_pools
     )
+    @kubernetes_installer = kubernetes_installer
 
     spawn do
       begin
