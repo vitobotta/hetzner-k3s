@@ -171,7 +171,7 @@ describe "gVisor node scripts" do
     RoutingSpec.with_loader(gvisor_yaml(version: "20250101.0")) do |loader|
       [RoutingSpec.worker_script(loader), RoutingSpec.master_script(loader)].each do |script|
         script.should contain(%(GVISOR_CHANNEL="20250101"))
-        script.should_not contain("GVISOR_UPGRADED_BY_PLAN")
+        script.should_not contain("--allow-downgrades")
         script.should contain(%(apt-get install -y "runsc=$GVISOR_BUILD"))
         script.should contain(%([plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]))
         script.should contain("command -v apt-get")

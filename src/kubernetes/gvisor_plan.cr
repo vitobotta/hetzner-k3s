@@ -12,21 +12,33 @@ require "json"
 # ever grows (20261207-r3): a new date gets the next number, and an unchanged date keeps its version,
 # so a create that changes nothing starts nothing.
 class Kubernetes::GVisorPlan
-  NAME            = "gvisor"
-  NAMESPACE       = "system-upgrade"
-  CRD             = "plans.upgrade.cattle.io"
-  PLAN_PATH       = "/apis/upgrade.cattle.io/v1/namespaces/#{NAMESPACE}/plans/#{NAME}"
-  JOBS_PATH       = "/apis/batch/v1/namespaces/#{NAMESPACE}/jobs?labelSelector=upgrade.cattle.io%2Fplan%3D#{NAME}"
-  NODES_PATH      = "/api/v1/nodes"
-  NODE_LABEL      = "plan.upgrade.cattle.io/#{NAME}"
-  VERSION_LABEL   = "upgrade.cattle.io/version"
-  JOB_NODE_LABEL  = "upgrade.cattle.io/node"
-  VERSION_FORMAT  = /\A(\d{8})-r(\d+)\z/
-  REQUEST_TIMEOUT = "15s"
-  POLL_INTERVAL   = 5.seconds
-  # How long the rollout may go without a node finishing before create stops waiting. A job gives up
-  # after 10 minutes (the controller's deadline), so this only fires when no job runs at all.
-  STALL_TIMEOUT   = 15.minutes
+  NAME             = "gvisor"
+  NAMESPACE        = "system-upgrade"
+  CRD              = "plans.upgrade.cattle.io"
+  PLAN_PATH        = "/apis/upgrade.cattle.io/v1/namespaces/#{NAMESPACE}/plans/#{NAME}"
+  JOBS_PATH        = "/apis/batch/v1/namespaces/#{NAMESPACE}/jobs?labelSelector=upgrade.cattle.io%2Fplan%3D#{NAME}"
+  NODES_PATH       = "/api/v1/nodes"
+  NODE_LABEL       = "plan.upgrade.cattle.io/#{NAME}"
+  VERSION_LABEL    = "upgrade.cattle.io/version"
+  JOB_NODE_LABEL   = "upgrade.cattle.io/node"
+  MANAGED_BY_LABEL = "app.kubernetes.io/managed-by"
+  MANAGED_BY       = "hetzner-k3s"
+  VERSION_FORMAT   = /\A(\d{8})-r(\d+)\z/
+  REQUEST_TIMEOUT  = "15s"
+  POLL_INTERVAL    = 5.seconds
+  # How long one node's job may run, retries included, before it turns Failed. Set on the plan, so it
+  # does not depend on the controller's ConfigMap (v0.21.1 ships 900 s there, with 99 retries, and the
+  # 600 s and 2 retries in its source are only the fallbacks for an unset variable). It leaves room for
+  # the two 300 s apt lock waits in the script.
+  JOB_DEADLINE = 15.minutes
+  # How long the rollout may go without a node finishing before create stops waiting. It sits above
+  # the job deadline, plus the gap between one node's job and the next and a poll, so a failing job
+  # always turns Failed first and is reported with its log; this only fires when no job runs at all.
+  STALL_TIMEOUT = JOB_DEADLINE + 2.minutes
+  # How long the node the controller is upgrading may stay not Ready before create stops: the
+  # controller picks nodes in a hashed order without looking at readiness, and the job of a node that
+  # is down never starts, so every node after it waits.
+  NOT_READY_GRACE = 2.minutes
   MAX_PODS_LISTED = 20
   UPGRADE_SCRIPT  = {{ read_file("#{__DIR__}/../../templates/gvisor_upgrade.sh") }}
 
@@ -35,10 +47,10 @@ class Kubernetes::GVisorPlan
   # Runs kubectl with the given arguments and, when it is not nil, the given standard input.
   alias Kubectl = Proc(Array(String), String?, Result)
 
-  # What apply did: the version it applied and the nodes that existed at that moment. The rollout
-  # is waited on for those nodes only: a node that joins later was set up by this run with the same
-  # build, and its check runs in the background.
-  record Rollout, version : String, date : String, previous_date : String?, nodes : Array(String)
+  # What apply did: the version it applied, when, and the nodes that existed at that moment. The
+  # rollout is waited on for those nodes only: a node that joins later was set up by this run with the
+  # same build, and its check runs in the background.
+  record Rollout, version : String, date : String, previous_date : String?, nodes : Array(String), applied_at : Time
 
   # A failure that stops create.
   class Error < Exception
@@ -47,25 +59,33 @@ class Kubernetes::GVisorPlan
   @kubectl : Kubectl
   @sleeper : Proc(Time::Span, Nil)
   @clock : Proc(Time::Span)
+  @now : Proc(Time)
 
   def initialize(
     kubeconfig_path : String,
     kubectl : Kubectl? = nil,
     sleeper : Proc(Time::Span, Nil)? = nil,
     clock : Proc(Time::Span)? = nil,
-    @output : IO = STDOUT
+    @output : IO = STDOUT,
+    now : Proc(Time)? = nil
   )
     @kubectl = kubectl || Kubectl.new { |args, input| self.class.run_kubectl(kubeconfig_path, args, input) }
     @sleeper = sleeper || Proc(Time::Span, Nil).new { |span| sleep span }
     @clock = clock || Proc(Time::Span).new { Time.monotonic }
+    @now = now || Proc(Time).new { Time.utc }
   end
 
-  # The version that names the next rollout of `date`, given the version the cluster's plan has now.
-  def self.next_version(date : String, current : String?) : String
+  # The version that names the next rollout of `date`, given the version the cluster's plan has now
+  # and the versions on the jobs the controller still keeps. An unchanged date keeps its version.
+  # Otherwise the number goes above every one in use, the jobs included: a plan deleted after a
+  # failure leaves its jobs behind for 15 minutes, and a new plan that reused their version would
+  # find the old failed job and get no new one, since the job name derives from the version.
+  def self.next_version(date : String, current : String?, job_versions : Array(String) = [] of String) : String
     match = VERSION_FORMAT.match(current || "")
     return current.not_nil! if match && match[1] == date
 
-    "#{date}-r#{match ? match[2].to_i + 1 : 1}"
+    used = (job_versions + [current || ""]).compact_map { |version| VERSION_FORMAT.match(version).try(&.[2].to_i) }
+    "#{date}-r#{(used.max? || 0) + 1}"
   end
 
   # The release date in a plan version, nil for anything this tool did not write.
@@ -80,7 +100,7 @@ class Kubernetes::GVisorPlan
       metadata:   {
         name:      NAME,
         namespace: NAMESPACE,
-        labels:    {"app.kubernetes.io/managed-by" => "hetzner-k3s"},
+        labels:    {MANAGED_BY_LABEL => MANAGED_BY},
       },
       spec: {
         concurrency:        1,
@@ -96,6 +116,7 @@ class Kubernetes::GVisorPlan
           command: ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "/bin/sh", "-c"],
           args:    [UPGRADE_SCRIPT],
         },
+        jobActiveDeadlineSecs: JOB_DEADLINE.total_seconds.to_i64,
       },
     }.to_json
   end
@@ -135,8 +156,10 @@ class Kubernetes::GVisorPlan
     raise Error.new("The System Upgrade Controller's Plan resource is not available: #{last_line(established.output)}") unless established.success
 
     current = current_version
-    version = self.class.next_version(date, current)
+    job_versions = read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a.compact_map { |job| label(job, VERSION_LABEL) }
+    version = self.class.next_version(date, current, job_versions)
     nodes = node_names
+    applied_at = @now.call
 
     applied = kubectl(["apply", "-f", "-"], self.class.manifest(version, image))
     raise Error.new("Could not apply the gVisor upgrade plan: #{last_line(applied.output)}") unless applied.success
@@ -149,19 +172,24 @@ class Kubernetes::GVisorPlan
       log_line "Rolling runsc from #{previous_date || current} to #{date}, one node at a time"
     end
 
-    Rollout.new(version, date, previous_date, nodes)
+    Rollout.new(version, date, previous_date, nodes, applied_at)
   end
 
   # Removes the plan of a cluster whose configuration no longer enables gVisor, so nodes that join
   # later get no job for it. A cluster that never had the plan, or has no Plan resource at all, only
-  # costs the read.
+  # costs the read. A plan of that name that hetzner-k3s did not create is someone else's and stays.
   def remove : Nil
-    version = begin
-      current_version
+    plan = begin
+      current_plan
     rescue Error
       nil
     end
-    return unless version
+    return unless plan
+
+    unless label(plan, MANAGED_BY_LABEL) == MANAGED_BY
+      log_line "Left the gVisor plan #{NAMESPACE}/#{NAME} in place: hetzner-k3s did not create it"
+      return
+    end
 
     result = kubectl(["delete", CRD, NAME, "-n", NAMESPACE, "--ignore-not-found", "--request-timeout=#{REQUEST_TIMEOUT}"])
 
@@ -173,8 +201,9 @@ class Kubernetes::GVisorPlan
   end
 
   # Waits until every node in the rollout runs the new build. Raises when a node fails, naming it,
-  # or when no node finishes for STALL_TIMEOUT. Nodes that are not Ready are left for the controller
-  # and listed, since their job cannot run until they are back.
+  # when the node the controller is upgrading stays not Ready (the nodes after it cannot go on), or
+  # when no node finishes for STALL_TIMEOUT. A node that is not Ready and was not reached yet is
+  # listed and left to the controller.
   def wait(rollout : Rollout) : Nil
     total = rollout.nodes.size
     done = Set(String).new
@@ -182,6 +211,7 @@ class Kubernetes::GVisorPlan
     last_progress = @clock.call
     not_ready = [] of String
     first_pass = true
+    not_ready_since = {} of String => Time::Span
 
     loop do
       status = read_json(PLAN_PATH, "the gVisor upgrade plan")["status"]?
@@ -191,13 +221,29 @@ class Kubernetes::GVisorPlan
         latest_hash = status["latestHash"]?.try(&.as_s?)
       end
 
-      raise_if_failed(rollout, read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a)
-
+      jobs = read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a
       by_name = read_json(NODES_PATH, "the nodes")["items"].as_a.to_h { |node| {node["metadata"]["name"].as_s, node} }
+      applying = status.try(&.["applying"]?).try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
+
+      if latest_hash
+        applying.each do |name|
+          node = by_name[name]?
+          if node.nil? || ready?(node)
+            not_ready_since.delete(name)
+            next
+          end
+
+          since = not_ready_since[name] ||= @clock.call
+          raise_blocked(rollout, name, done.size) if @clock.call - since >= NOT_READY_GRACE
+        end
+      end
+
+      raise_if_failed(rollout, jobs, by_name, done.size)
       # A node removed since apply (by the autoscaler, for example) is not waited for.
       present = rollout.nodes.select { |name| by_name.has_key?(name) }
       upgraded = present.select { |name| latest_hash && label(by_name[name], NODE_LABEL) == latest_hash }
-      not_ready = (present - upgraded).reject { |name| ready?(by_name[name]) }
+      # The node the controller is on is waited for even when it is not Ready, up to NOT_READY_GRACE above.
+      not_ready = (present - upgraded).reject { |name| ready?(by_name[name]) || (latest_hash && applying.includes?(name)) }
       pending = present - upgraded - not_ready
 
       upgraded.each do |name|
@@ -211,7 +257,6 @@ class Kubernetes::GVisorPlan
 
       break if pending.empty?
 
-      applying = status.try(&.["applying"]?).try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
       if latest_hash && !applying.empty? && applying != reported_applying
         log_line "Upgrading runsc to #{rollout.date} on #{applying.join(", ")}..."
         reported_applying = applying
@@ -234,21 +279,36 @@ class Kubernetes::GVisorPlan
     report_pods_on_previous_build(rollout, read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a)
   end
 
+  private def raise_blocked(rollout : Rollout, node : String, done : Int32) : NoReturn
+    raise Error.new("The gVisor upgrade to #{rollout.date} cannot get past #{node}: the System Upgrade Controller upgrades one node " \
+                    "at a time and is on #{node}, which is not Ready, so its job cannot run and the nodes after it wait " \
+                    "(#{done} of #{rollout.nodes.size} upgraded so far). Bring #{node} back, or if it is gone for good remove it with " \
+                    "kubectl delete node #{node}, and the controller carries on by itself; run create again to wait for it. " \
+                    "To stop the rollout instead: kubectl -n #{NAMESPACE} delete plan #{NAME}.")
+  end
+
   private def label(object : JSON::Any, key : String) : String?
     object["metadata"]["labels"]?.try(&.[key]?).try(&.as_s?)
   end
 
   # The gVisor pods that started before runsc was upgraded on their node: they keep running the build
-  # they started with until they are restarted.
+  # they started with until they are restarted. The controller deletes a job 15 minutes after it
+  # finishes, so on a long rollout the first nodes may have none left; for those, the pods that
+  # started before the plan was applied are the ones certain to run the previous build.
   private def report_pods_on_previous_build(rollout : Rollout, jobs : Array(JSON::Any)) : Nil
     return if rollout.previous_date.nil? || rollout.previous_date == rollout.date
 
+    completed_at = {} of String => Time
+    jobs_of(rollout, jobs).each do |job|
+      node = label(job, JOB_NODE_LABEL)
+      completed = parse_time(job["status"]?.try(&.["completionTime"]?).try(&.as_s?))
+      completed_at[node] = completed if node && completed
+    end
+
     pods = [] of String
 
-    jobs_of(rollout, jobs).each do |job|
-      node = job["metadata"]["labels"]?.try(&.[JOB_NODE_LABEL]?).try(&.as_s?)
-      completed = parse_time(job["status"]?.try(&.["completionTime"]?).try(&.as_s?))
-      next unless node && completed && rollout.nodes.includes?(node)
+    rollout.nodes.each do |node|
+      completed = completed_at[node]? || rollout.applied_at
 
       read_json("/api/v1/pods?fieldSelector=spec.nodeName%3D#{node}", "the pods on #{node}")["items"].as_a.each do |pod|
         next unless pod["spec"]["runtimeClassName"]?.try(&.as_s?) == "gvisor"
@@ -268,12 +328,16 @@ class Kubernetes::GVisorPlan
              "Restart their workloads (kubectl rollout restart) to move them to #{rollout.date}."
   end
 
-  # A job is Failed once its attempts are used up (three) or its 10 minute deadline has passed.
-  private def raise_if_failed(rollout : Rollout, jobs : Array(JSON::Any)) : Nil
+  # A job is Failed once JOB_DEADLINE has passed (the controller retries a failing attempt with backoff
+  # until then) or its retries are used up. On a node that is not Ready the job never ran, so the cause
+  # is the node, not the upgrade, and there is no log to show.
+  private def raise_if_failed(rollout : Rollout, jobs : Array(JSON::Any), by_name : Hash(String, JSON::Any), done : Int32) : Nil
     failed = jobs_of(rollout, jobs).find { |job| condition_true?(job, "Failed") }
     return unless failed
 
-    node = failed["metadata"]["labels"]?.try(&.[JOB_NODE_LABEL]?).try(&.as_s?) || "a node"
+    node = label(failed, JOB_NODE_LABEL) || "a node"
+    node_object = by_name[node]?
+    raise_blocked(rollout, node, done) if node_object && !ready?(node_object)
     job_name = failed["metadata"]["name"].as_s
     log = kubectl(["logs", "-n", NAMESPACE, "job/#{job_name}", "-c", "upgrade", "--tail=15", "--request-timeout=#{REQUEST_TIMEOUT}"])
     log_tail = log.success && !log.output.strip.empty? ? " Last lines of its log:\n#{log.output.rstrip}\n" : " "
