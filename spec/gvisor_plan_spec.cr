@@ -14,7 +14,8 @@ private class FakeCluster
   property deleted = false
   property crd_established = true
   property unreachable = false
-  property job_log = "ERROR: the gVisor apt channel 20200101 does not exist; check addons.gvisor.version\n"
+  # As kubectl prints it: its note on which pod it read comes first, on stderr.
+  property job_log = "Found 7 pods, using pod/apply-gvisor-on-worker1-with-abcde-x1\nERROR: the gVisor apt channel 20200101 does not exist; check addons.gvisor.version\n"
   getter calls = [] of Array(String)
   getter polls = 0
   property on_poll : Proc(Int32, Nil) = Proc(Int32, Nil).new { |_| nil }
@@ -133,6 +134,10 @@ describe Kubernetes::GVisorPlan do
       Kubernetes::GVisorPlan.next_version("20261130", "20261207-r2").should eq("20261130-r3")
     end
 
+    it "takes the next number for an unchanged date that is being retried" do
+      Kubernetes::GVisorPlan.next_version("20261130", "20261130-r3", ["20261130-r3"], retry: true).should eq("20261130-r4")
+    end
+
     it "starts again at r1 over a version it did not write" do
       Kubernetes::GVisorPlan.next_version("20261207", "20261207").should eq("20261207-r1")
     end
@@ -217,7 +222,44 @@ describe Kubernetes::GVisorPlan do
 
       rollout.version.should eq("20261207-r2")
       rollout.previous_date.should eq("20261130")
-      cluster.output.to_s.should contain("Rolling runsc from 20261130 to 20261207, one node at a time")
+      cluster.output.to_s.should contain("Moving the gVisor upgrade plan from 20261130 to 20261207; it upgrades the nodes one at a time")
+    end
+
+    it "retries an unchanged date under the next version after its rollout failed on a node" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261130-r3")
+      cluster.nodes = [cluster.node("worker1", "old"), cluster.node("worker2", "old")]
+      cluster.jobs = [cluster.job("worker1", "20261130-r3", completed: "2026-12-11T19:00:00Z"),
+                      cluster.job("worker2", "20261130-r3", failed: true)]
+
+      rollout = cluster.plan_object.apply("20261130", "alpine@sha256:abc")
+
+      rollout.version.should eq("20261130-r4")
+      rollout.retry.should be_true
+      rollout.previous_date.should be_nil
+      cluster.output.to_s.should contain("Retrying the gVisor upgrade to 20261130, which failed on a node before, one node at a time")
+
+      cluster.controller_status("20261130-r4", "h4", ["worker2"])
+      cluster.on_poll = Proc(Int32, Nil).new do |_|
+        cluster.upgrade("worker1", "h4")
+        cluster.upgrade("worker2", "h4")
+      end
+      cluster.plan_object.wait(rollout)
+
+      cluster.output.to_s.should contain("runsc 20261130 is on all 2 nodes")
+    end
+
+    it "keeps the version of an unchanged date when only an earlier rollout failed" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261130-r3")
+      cluster.jobs = [cluster.job("worker2", "20261130-r1", failed: true),
+                      cluster.job("worker1", "20261130-r3", completed: "2026-12-11T19:00:00Z")]
+
+      rollout = cluster.plan_object.apply("20261130", "alpine@sha256:abc")
+
+      rollout.version.should eq("20261130-r3")
+      rollout.retry.should be_false
+      cluster.output.to_s.should be_empty
     end
 
     it "waits for the Plan resource before applying, and stops when it never comes" do
@@ -329,7 +371,9 @@ describe Kubernetes::GVisorPlan do
       message.should contain("The gVisor upgrade to 20261207 failed on worker1.")
       message.should contain("check addons.gvisor.version")
       message.should contain("worker1 stays cordoned and the nodes after it were not touched")
-      message.should contain("set addons.gvisor.version to 20261130 and run create again")
+      message.should contain("Once the cause is fixed, run create again: it retries 20261207 with a new job.")
+      message.should contain("Or put the plan back on 20261130, the date it had before: set addons.gvisor.version to 20261130 and run create again.")
+      message.should_not contain("Found 7 pods")
       message.should contain("kubectl -n system-upgrade delete plan gvisor, then kubectl uncordon the node")
       cluster.calls.should contain(["logs", "-n", "system-upgrade", "job/apply-gvisor-on-worker1-with-abcde", "-c", "upgrade", "--tail=15", "--request-timeout=15s"])
     end
@@ -433,8 +477,8 @@ describe Kubernetes::GVisorPlan do
 
       cluster.plan_object.wait(rollout(["worker1"]))
 
-      cluster.output.to_s.should contain("1 gVisor pod keeps the runsc build of 20261130 until restarted: apps/sandboxed-old. " \
-                                         "Restart their workloads (kubectl rollout restart) to move them to 20261207.")
+      cluster.output.to_s.should contain("1 gVisor pod started before runsc was upgraded on its node and keeps its earlier build until restarted: " \
+                                         "apps/sandboxed-old. Restart their workloads (kubectl rollout restart) to move them to 20261207.")
     end
 
     it "lists the gVisor pods that started before apply on a node whose job is gone" do
@@ -449,7 +493,7 @@ describe Kubernetes::GVisorPlan do
 
       cluster.plan_object.wait(rollout(["worker1"]))
 
-      cluster.output.to_s.should contain("1 gVisor pod keeps the runsc build of 20261130 until restarted: apps/before-apply.")
+      cluster.output.to_s.should contain("1 gVisor pod started before runsc was upgraded on its node and keeps its earlier build until restarted: apps/before-apply.")
     end
 
     it "lists no pods when the date did not change" do

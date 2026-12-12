@@ -165,11 +165,13 @@ The `gvisor` plan of the System Upgrade Controller upgrades runsc one node at a 
 
 1. **Read the job's log.** `create` prints its last lines. The full log: `kubectl -n system-upgrade logs -l upgrade.cattle.io/plan=gvisor -c upgrade`. `the gVisor apt channel <date> does not exist` means a date that is not a gVisor release. `could not reach the gVisor repository` means the node could not reach storage.googleapis.com. `failed its check (runsc do /bin/true)` means the new runsc installed but could not start a sandbox on that node.
 
-2. **Go back to the previous release.** Set `addons.gvisor.version` to the date the cluster was on (the error names it) and run `create` again. The plan then moves the node back, and the controller uncordons it once its job succeeds.
+2. **Fix the cause and run `create` again.** With the same date in the config, `create` sees the failed job and retries that date under a new plan version, so the node gets a new job at once. The nodes that already finished run the job again, which changes nothing on them. The controller uncordons the node once its job succeeds.
 
-3. **Or stop the rollout.** `kubectl -n system-upgrade delete plan gvisor`, then `kubectl uncordon <node>`. Deleting the plan does not uncordon the node by itself. The next `create` applies the plan again, under a new version, so the failed job left behind does not count against it.
+3. **Or go back to the date the plan had before.** Set `addons.gvisor.version` to the date the error names and run `create` again. That is the plan's earlier date, not necessarily a build every node runs: if the rollout to it failed too, pick the date the nodes were set up with.
 
-4. **`cannot get past <node>` means a node that is not Ready.** The controller picks the nodes in its own order and does not skip one that is down: its job cannot start there, and every node after it waits. `create` stops after two minutes and names the node. Bring it back, or if it is gone for good remove it with `kubectl delete node <node>`; the controller then carries on by itself, and the next `create` waits for the rest. A node that is not Ready but was not reached yet does not stop `create`: it is named, and the controller upgrades it once it is back.
+4. **Or stop the rollout.** `kubectl -n system-upgrade delete plan gvisor`, then `kubectl uncordon <node>`. Deleting the plan does not uncordon the node by itself. The next `create` applies the plan again, under a new version, so the failed job left behind does not count against it.
+
+5. **`cannot get past <node>` means a node that is not Ready.** The controller picks the nodes in its own order and does not skip one that is down: its job cannot start there, and every node after it waits. `create` stops after two minutes and names the node. Bring it back, or if it is gone for good remove it with `kubectl delete node <node>`; the controller then carries on by itself, and the next `create` waits for the rest. A node that is not Ready but was not reached yet does not stop `create`: it is named, and the controller upgrades it once it is back.
 
 ### Storage Issues
 

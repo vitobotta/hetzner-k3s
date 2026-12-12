@@ -49,8 +49,10 @@ class Kubernetes::GVisorPlan
 
   # What apply did: the version it applied, when, and the nodes that existed at that moment. The
   # rollout is waited on for those nodes only: a node that joins later was set up by this run with the
-  # same build, and its check runs in the background.
-  record Rollout, version : String, date : String, previous_date : String?, nodes : Array(String), applied_at : Time
+  # same build, and its check runs in the background. `previous_date` is the date of the plan before
+  # this rollout, not a build any node is known to run: the rollout to it may have failed. It is nil
+  # for a new plan and for a retry, whose plan date is the date being retried.
+  record Rollout, version : String, date : String, previous_date : String?, nodes : Array(String), applied_at : Time, retry : Bool = false
 
   # A failure that stops create.
   class Error < Exception
@@ -76,13 +78,14 @@ class Kubernetes::GVisorPlan
   end
 
   # The version that names the next rollout of `date`, given the version the cluster's plan has now
-  # and the versions on the jobs the controller still keeps. An unchanged date keeps its version.
-  # Otherwise the number goes above every one in use, the jobs included: a plan deleted after a
-  # failure leaves its jobs behind for 15 minutes, and a new plan that reused their version would
-  # find the old failed job and get no new one, since the job name derives from the version.
-  def self.next_version(date : String, current : String?, job_versions : Array(String) = [] of String) : String
+  # and the versions on the jobs the controller still keeps. An unchanged date keeps its version,
+  # unless that version failed on a node (`retry`). Otherwise the number goes above every one in use,
+  # the jobs included. The controller keeps a finished job for 15 minutes and names it after the
+  # version, so a version that already has a Failed job gets no new one for that node: a plan
+  # re-created after a deletion, or a retry of the same date, would stop at once on the old failure.
+  def self.next_version(date : String, current : String?, job_versions : Array(String) = [] of String, retry : Bool = false) : String
     match = VERSION_FORMAT.match(current || "")
-    return current.not_nil! if match && match[1] == date
+    return current.not_nil! if match && match[1] == date && !retry
 
     used = (job_versions + [current || ""]).compact_map { |version| VERSION_FORMAT.match(version).try(&.[2].to_i) }
     "#{date}-r#{(used.max? || 0) + 1}"
@@ -156,23 +159,29 @@ class Kubernetes::GVisorPlan
     raise Error.new("The System Upgrade Controller's Plan resource is not available: #{last_line(established.output)}") unless established.success
 
     current = current_version
-    job_versions = read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a.compact_map { |job| label(job, VERSION_LABEL) }
-    version = self.class.next_version(date, current, job_versions)
+    jobs = read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a
+    job_versions = jobs.compact_map { |job| label(job, VERSION_LABEL) }
+    plan_date = self.class.date_of(current)
+    # The same date again after its rollout failed on a node: the user fixed the cause and runs create
+    # again. The nodes that finished run the job once more, which changes nothing on them.
+    retry = !current.nil? && plan_date == date &&
+            jobs.any? { |job| label(job, VERSION_LABEL) == current && condition_true?(job, "Failed") }
+    version = self.class.next_version(date, current, job_versions, retry)
     nodes = node_names
     applied_at = @now.call
 
     applied = kubectl(["apply", "-f", "-"], self.class.manifest(version, image))
     raise Error.new("Could not apply the gVisor upgrade plan: #{last_line(applied.output)}") unless applied.success
 
-    previous_date = self.class.date_of(current)
-
     if current.nil?
       log_line "Created the gVisor upgrade plan for #{date}"
-    elsif previous_date != date
-      log_line "Rolling runsc from #{previous_date || current} to #{date}, one node at a time"
+    elsif retry
+      log_line "Retrying the gVisor upgrade to #{date}, which failed on a node before, one node at a time"
+    elsif plan_date != date
+      log_line "Moving the gVisor upgrade plan from #{plan_date || current} to #{date}; it upgrades the nodes one at a time"
     end
 
-    Rollout.new(version, date, previous_date, nodes, applied_at)
+    Rollout.new(version, date, retry ? nil : plan_date, nodes, applied_at, retry)
   end
 
   # Removes the plan of a cluster whose configuration no longer enables gVisor, so nodes that join
@@ -324,8 +333,8 @@ class Kubernetes::GVisorPlan
 
     listed = pods.first(MAX_PODS_LISTED).join(", ")
     more = pods.size > MAX_PODS_LISTED ? " and #{pods.size - MAX_PODS_LISTED} more" : ""
-    log_line "#{pods.size} gVisor #{pods.size == 1 ? "pod keeps" : "pods keep"} the runsc build of #{rollout.previous_date} until restarted: #{listed}#{more}. " \
-             "Restart their workloads (kubectl rollout restart) to move them to #{rollout.date}."
+    log_line "#{pods.size} gVisor #{pods.size == 1 ? "pod" : "pods"} started before runsc was upgraded on #{pods.size == 1 ? "its node and keeps its" : "their node and keep their"} " \
+             "earlier build until restarted: #{listed}#{more}. Restart their workloads (kubectl rollout restart) to move them to #{rollout.date}."
   end
 
   # A job is Failed once JOB_DEADLINE has passed (the controller retries a failing attempt with backoff
@@ -340,17 +349,20 @@ class Kubernetes::GVisorPlan
     raise_blocked(rollout, node, done) if node_object && !ready?(node_object)
     job_name = failed["metadata"]["name"].as_s
     log = kubectl(["logs", "-n", NAMESPACE, "job/#{job_name}", "-c", "upgrade", "--tail=15", "--request-timeout=#{REQUEST_TIMEOUT}"])
-    log_tail = log.success && !log.output.strip.empty? ? " Last lines of its log:\n#{log.output.rstrip}\n" : " "
+    # kubectl logs job/... notes on stderr which of the job's pods it read ("Found 7 pods, using pod/...").
+    log_text = log.output.lines.reject(&.starts_with?(/Found \d+ pods, using pod\//)).join.rstrip
+    log_tail = log.success && !log_text.strip.empty? ? " Last lines of its log:\n#{log_text}\n" : " "
 
     raise Error.new("The gVisor upgrade to #{rollout.date} failed on #{node}.#{log_tail}#{recovery_hint(rollout, node)}")
   end
 
   private def recovery_hint(rollout : Rollout, node : String?) : String
     node_text = node ? "#{node} stays cordoned and " : ""
-    back = rollout.previous_date.try { |date| " To go back, set addons.gvisor.version to #{date} and run create again." } || ""
+    back = rollout.previous_date.try { |date| " Or put the plan back on #{date}, the date it had before: set addons.gvisor.version to #{date} and run create again." } || ""
 
     "#{node_text}the nodes after it were not touched. " \
-    "The job logs: kubectl -n #{NAMESPACE} logs -l upgrade.cattle.io/plan=#{NAME} -c upgrade.#{back} " \
+    "The job logs: kubectl -n #{NAMESPACE} logs -l upgrade.cattle.io/plan=#{NAME} -c upgrade. " \
+    "Once the cause is fixed, run create again: it retries #{rollout.date} with a new job.#{back} " \
     "To stop the rollout instead: kubectl -n #{NAMESPACE} delete plan #{NAME}, then kubectl uncordon the node."
   end
 
