@@ -1,5 +1,20 @@
 # Important Upgrade Notes
 
+## gVisor Upgrades Roll Through the System Upgrade Controller - Saturday, December 12, 2026
+
+Until now, `create` upgraded runsc on the masters and cloud workers all at the same time, and it never upgraded a node set to `latest`. Now `create` gives a `gvisor` plan to the System Upgrade Controller, which moves every node with runsc to the configured release one node at a time: it cordons the node, installs the build, starts one sandbox with it as a check, and uncordons the node. Pods are not evicted. `create` waits for the rollout and lists the gVisor pods that still run the old build.
+
+On a cluster with `addons.gvisor.enabled: true`:
+
+- **`addons.system_upgrade_controller.enabled: false` is now rejected.** The controller is on by default; remove the setting, or set it to `true`, before the next `create`.
+- **The first `create` runs the plan on every node**, even if the nodes already run the configured release. Each node is cordoned for about 15 seconds in turn, which only delays new pods on it, and apt finds nothing to install.
+- **`latest` now follows new releases.** `create` looks up the newest gVisor release on every run and rolls the nodes to it, so the first `create` after this upgrade moves a cluster on `latest` to the newest release, and each later one does the same after a new release. The configuration file keeps `latest`. Set a release date instead to choose when the cluster moves.
+- **The cluster autoscaler restarts on the first `create`, and then once per new release**, because the node setup it hands to new nodes changes with this version and names the release.
+- **Autoscaled and initialized external nodes are upgraded too**, so the `hetzner-k3s run ... apt-get install --only-upgrade runsc` step is no longer needed.
+- **A node where the upgrade fails stays cordoned**, and `create` exits with the job's log. See [gVisor Upgrade Stops on a Node](Troubleshooting.md#gvisor-upgrade-stops-on-a-node).
+
+`hetzner-k3s releases --gvisor --config cluster.yaml` marks the release the cluster is on.
+
 ## gVisor Installs Again After a New Release - Friday, December 11, 2026
 
 Up to v2.25.1, `addons.gvisor.version` named an exact runsc build (`20261116.0` by default), but the install looked for it on the gVisor apt repository's `release` channel, which only ever lists the newest release. Once gVisor published 20261207, setup failed with `gVisor (runsc 20261116.0) could not be installed` on every new node, autoscaled ones included. Nodes that already had runsc kept working, because the install check only looked for the command.
