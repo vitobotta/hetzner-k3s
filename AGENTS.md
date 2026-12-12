@@ -22,7 +22,7 @@ Key commands:
 - `crystal build src/hetzner-k3s.cr`: build debug binary
 - `crystal build src/hetzner-k3s.cr --release`: build release binary
 - `crystal build src/hetzner-k3s.cr --release --static`: static Linux build, the form CI ships
-- `crystal spec`: offline spec suite (51 spec files, 665 examples, about 5 s)
+- `crystal spec`: offline spec suite (54 spec files, 727 examples, about 5 s)
 - `crystal tool format --check <files>`: formatting check on the files you touched only
 - `mkdocs build --strict`: build the docs site
 
@@ -36,9 +36,10 @@ Entry point: `src/hetzner-k3s.cr`, an Admiral-based CLI with subcommands `create
 - `hetzner/`: Hetzner Cloud API client, one subdirectory per resource (`firewall`, `instance`, `load_balancer`, `network`, `placement_group`, `ssh_key`) with `create`, `delete` and `find`, plus the list endpoints and `robot/` for dedicated servers
 - `configuration/`: YAML config models in `models/` and one validator per field or combination in `validators/`. `loader.cr` rejects any `config_format_version` other than `CLI::CONFIG_FORMAT_VERSION` (`loader.cr#check_config_format_version`), so a breaking config shape change needs a version bump plus a note in `docs/Important_upgrade_notes.md`
 - `cluster/`: high-level operations (`create`, `delete`, `upgrade`, `run`) and the per-resource managers (firewall, network, load balancer, placement group), plus `instance_builder`, `node_detection` and `external_node_validator`
-- `kubernetes/`: `control_plane/setup`, `worker/setup`, `worker/external_setup`, `local_firewall/setup`, the script generators in `script/` (`master_generator`, `worker_generator`, `labels_and_taints_generator`), the addon installers in `software/` (including the pinned CCM, CSI, SUC and cluster-autoscaler versions), typed pod and deployment manifests in `resources/`, and `kubeconfig_manager`
+- `kubernetes/`: `control_plane/setup`, `worker/setup`, `worker/external_setup`, `local_firewall/setup`, the script generators in `script/` (`master_generator`, `worker_generator`, `labels_and_taints_generator`), the addon installers in `software/` (including the pinned CCM, CSI, SUC and cluster-autoscaler versions), typed pod and deployment manifests in `resources/`, `kubeconfig_manager`, and `gvisor_plan` (the System Upgrade Controller plan that rolls runsc to a new gVisor date or build one node at a time, and the wait `create` runs on it at the end)
 - `k3s.cr`: k3s release fetching and token management
 - `gvisor_releases.cr`: the gVisor release list behind `releases --gvisor` and the newer-release notice on `create`. Before a release, move `DEFAULT_VERSION` in `configuration/models/addons_config/gvisor.cr` to the newest gVisor release date if it is newer
+- `gvisor_channel.cr`: reads gVisor's apt repository (Google storage, not GitHub) for the newest runsc build of a date or of the `release` channel, which `create` uses to check a pinned date and resolve `latest` before any node is touched
 - `update_check.cr`: the hetzner-k3s update check run before every command
 - `github_api.cr`: every GitHub API request goes through `GitHubApi.get`, which sends `GITHUB_TOKEN`, and failures through `GitHubApi.rate_limit_reason`, which reports a used-up rate limit with its reset time
 - `util/`: shell, SSH and prefixed IO helpers
@@ -47,8 +48,9 @@ Entry point: `src/hetzner-k3s.cr`, an Admiral-based CLI with subcommands `create
 `master_install_script.sh`, `worker_install_script.sh`, `cloud_init.yaml`,
 `cloud_init_wait_script.sh`, `cilium_values.yaml`, `node_kubectl.sh` (the API
 access the firewall and the metadata guard share), `firewall/` (the local
-firewall and the node address publisher), `metadata_guard/`, `ssh/`, the two
-upgrade plan manifests and the Hetzner cloud secret manifest. They are embedded
+firewall and the node address publisher), `metadata_guard/`, `ssh/`, `gvisor_upgrade.sh` (the job
+the gVisor plan runs on each node), the two k3s upgrade plan manifests and the
+Hetzner cloud secret manifest. They are embedded
 with `read_file` at compile time, so editing one requires a rebuild.
 
 ## Testing
@@ -61,7 +63,7 @@ docker compose run --rm --no-deps -T hetzner-k3s crystal spec
 
 `spec/routing_spec_helper.cr` runs the generated shell with stubbed `curl`, `ip`,
 `ssh`, `systemctl` and `journalctl`, and writes to a temporary directory. No API
-token, no network, no cluster: 51 spec files, 665 examples, about 5 s. Several
+token, no network, no cluster: 54 spec files, 727 examples, about 5 s. Several
 specs run the real node scripts, so the machine running the suite needs `bash`
 and `jq`; the dev container and the GitHub runner have both. `spec/docs_configuration_spec.cr`
 reads the YAML samples in `docs/` and `README.md` with the real models, so a
