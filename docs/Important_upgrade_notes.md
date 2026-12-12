@@ -8,6 +8,7 @@ On a cluster with `addons.gvisor.enabled: true`:
 
 - **`addons.system_upgrade_controller.enabled: false` is now rejected.** The controller is on by default; remove the setting, or set it to `true`, before the next `create`.
 - **The first `create` runs the plan on every node**, even if the nodes already run the configured release. Each node is cordoned for about 15 seconds in turn, which only delays new pods on it, and apt finds nothing to install.
+- **Point releases of the configured date roll out too.** gVisor replaces a date's build on its channel (`20261207.3`, then `20261207.4`), and `create` reads the newest build every run: once the plan has recorded a build, a newer one of the same date starts a rollout like a new date does. The first `create` records the build without a second rollout.
 - **`latest` now follows new releases.** `create` looks up the newest gVisor release on every run and rolls the nodes to it, so the first `create` after this upgrade moves a cluster on `latest` to the newest release, and each later one does the same after a new release. The configuration file keeps `latest`. Set a release date instead to choose when the cluster moves.
 - **The cluster autoscaler restarts on the first `create`, and then once per new release**, because the node setup it hands to new nodes changes with this version and names the release.
 - **Autoscaled and initialized external nodes are upgraded too**, so the `hetzner-k3s run ... apt-get install --only-upgrade runsc` step is no longer needed.

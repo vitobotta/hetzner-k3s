@@ -83,6 +83,7 @@ describe "Kubernetes::Software::GVisor.resolve_version" do
     resolve(gvisor, repository).should be_empty
 
     gvisor.resolved_date.should eq("20261207")
+    gvisor.resolved_build.should eq("20261207.10")
     gvisor.channel.should eq("20261207")
   end
 
@@ -102,6 +103,7 @@ describe "Kubernetes::Software::GVisor.resolve_version" do
 
     output.should contain("Could not check that 20261207 is a gVisor release (HTTP status 500), continuing")
     gvisor.channel.should eq("20261207")
+    gvisor.resolved_build.should be_nil
   end
 
   it "turns latest into the date of the newest release" do
@@ -111,6 +113,7 @@ describe "Kubernetes::Software::GVisor.resolve_version" do
     resolve(gvisor, repository, plan_version: "20261130-r1").should contain("addons.gvisor.version is latest, and the newest gVisor release is 20261207.10")
 
     gvisor.resolved_date.should eq("20261207")
+    gvisor.resolved_build.should eq("20261207.10")
     gvisor.version.should eq("latest")
   end
 
@@ -121,6 +124,7 @@ describe "Kubernetes::Software::GVisor.resolve_version" do
 
     output.should contain("Could not look up the newest gVisor release (read timed out), keeping 20261130")
     gvisor.channel.should eq("20261130")
+    gvisor.resolved_build.should be_nil
   end
 
   it "stops for latest when the repository cannot be read and the cluster has no plan" do

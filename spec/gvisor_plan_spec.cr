@@ -2,6 +2,7 @@ require "spec"
 require "json"
 require "../src/kubernetes/gvisor_plan"
 require "../src/configuration/models/addons_config/gvisor"
+require "../src/kubernetes/software/gvisor"
 
 # A cluster behind a fake kubectl: the plan, the nodes, the jobs and the pods are JSON documents that
 # an example changes between polls through `on_poll`, the hook the fake sleeper calls.
@@ -110,9 +111,10 @@ end
 
 private APPLIED_AT = Time.utc(2026, 12, 11, 20, 0, 0)
 
-private def existing_plan(cluster : FakeCluster, version : String, managed_by : String? = "hetzner-k3s") : Nil
+private def existing_plan(cluster : FakeCluster, version : String, managed_by : String? = "hetzner-k3s", build : String? = nil) : Nil
   labels = managed_by ? {"app.kubernetes.io/managed-by" => managed_by} : {} of String => String
-  cluster.plan = JSON.parse({metadata: {labels: labels}, spec: {version: version},
+  annotations = build ? {"hetzner-k3s.io/gvisor-build" => build} : {} of String => String
+  cluster.plan = JSON.parse({metadata: {labels: labels, annotations: annotations}, spec: {version: version},
                              status: {latestVersion: version, latestHash: "old-hash", applying: [] of String,
                                       conditions: [{type: "Complete", status: "True"}]}}.to_json)
 end
@@ -260,6 +262,72 @@ describe Kubernetes::GVisorPlan do
       output.should contain("1 gVisor pod started before runsc was upgraded on its node and keeps its earlier build until restarted: apps/before-retry.")
     end
 
+    it "starts a new rollout of an unchanged date when a newer build of it is out" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2", build: "20261207.3")
+      cluster.nodes = [cluster.node("worker1", "old")]
+
+      rollout = cluster.plan_object.apply("20261207", "alpine@sha256:abc", "20261207.4")
+
+      rollout.version.should eq("20261207-r3")
+      rollout.previous_date.should eq("20261207")
+      rollout.previous_build.should eq("20261207.3")
+      JSON.parse(cluster.applied.first)["metadata"]["annotations"]["hetzner-k3s.io/gvisor-build"].should eq("20261207.4")
+      cluster.output.to_s.should contain("Moving the gVisor upgrade plan from build 20261207.3 to 20261207.4 of 20261207; it upgrades the nodes one at a time")
+
+      cluster.controller_status("20261207-r3", "h3", ["worker1"])
+      cluster.pods = {"worker1" => [cluster.pod("apps", "on-point-three", "2026-12-11T19:00:00Z")]}
+      cluster.on_poll = Proc(Int32, Nil).new do |_|
+        cluster.upgrade("worker1", "h3")
+        cluster.jobs = [cluster.job("worker1", "20261207-r3", completed: "2026-12-11T20:05:00Z")]
+      end
+      cluster.plan_object.wait(rollout)
+
+      output = cluster.output.to_s
+      output.should contain("runsc 20261207 is on all 1 nodes")
+      output.should contain("1 gVisor pod started before runsc was upgraded on its node and keeps its earlier build until restarted: apps/on-point-three.")
+    end
+
+    it "keeps the version while the build is unchanged, or could not be read" do
+      [{"20261207.3", "20261207.3"}, {nil, "20261207.3"}].each do |build, recorded|
+        cluster = FakeCluster.new
+        existing_plan(cluster, "20261207-r2", build: "20261207.3")
+
+        rollout = cluster.plan_object.apply("20261207", "alpine@sha256:abc", build)
+
+        rollout.version.should eq("20261207-r2")
+        rollout.previous_build.should be_nil
+        JSON.parse(cluster.applied.first)["metadata"]["annotations"]["hetzner-k3s.io/gvisor-build"].should eq(recorded)
+        cluster.output.to_s.should be_empty
+      end
+    end
+
+    it "is given the date and build create resolved, with the pinned job image" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2", build: "20261207.3")
+      gvisor = Configuration::Models::AddonsConfig::GVisor.new(enabled: true, version: "latest")
+      gvisor.resolved_date = "20261207"
+      gvisor.resolved_build = "20261207.4"
+
+      rollout = Kubernetes::Software::GVisor.apply_plan(cluster.plan_object, gvisor)
+
+      rollout.version.should eq("20261207-r3")
+      applied = JSON.parse(cluster.applied.first)
+      applied["metadata"]["annotations"]["hetzner-k3s.io/gvisor-build"].should eq("20261207.4")
+      applied["spec"]["upgrade"]["image"].should eq(Configuration::Models::AddonsConfig::GVisor::UPGRADE_IMAGE)
+    end
+
+    it "records the build on a plan that has none, without starting a rollout" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r2")
+
+      rollout = cluster.plan_object.apply("20261207", "alpine@sha256:abc", "20261207.4")
+
+      rollout.version.should eq("20261207-r2")
+      JSON.parse(cluster.applied.first)["metadata"]["annotations"]["hetzner-k3s.io/gvisor-build"].should eq("20261207.4")
+      cluster.output.to_s.should be_empty
+    end
+
     it "keeps the version of an unchanged date when only an earlier rollout failed" do
       cluster = FakeCluster.new
       existing_plan(cluster, "20261130-r3")
@@ -389,6 +457,23 @@ describe Kubernetes::GVisorPlan do
                              "check addons.gvisor.version\n")
       message.should contain("kubectl -n system-upgrade delete plan gvisor, then kubectl uncordon the node")
       cluster.calls.should contain(["logs", "-n", "system-upgrade", "job/apply-gvisor-on-worker1-with-abcde", "-c", "upgrade", "--tail=15", "--request-timeout=15s"])
+    end
+
+    it "offers no date to go back to when a newer build of the same date fails" do
+      cluster = FakeCluster.new
+      existing_plan(cluster, "20261207-r3")
+      cluster.controller_status("20261207-r3", "h3", ["worker1"])
+      cluster.nodes = [cluster.node("worker1", "old")]
+      cluster.jobs = [cluster.job("worker1", "20261207-r3", failed: true)]
+      point_release = Kubernetes::GVisorPlan::Rollout.new("20261207-r3", "20261207", "20261207", ["worker1"], APPLIED_AT,
+        previous_build: "20261207.3")
+
+      error = expect_raises(Kubernetes::GVisorPlan::Error) do
+        cluster.plan_object.wait(point_release)
+      end
+
+      error.message.to_s.should contain("Once the cause is fixed, run create again: it retries 20261207 with a new job.")
+      error.message.to_s.should_not contain("put the plan back on")
     end
 
     it "ignores a failed job of an earlier rollout" do

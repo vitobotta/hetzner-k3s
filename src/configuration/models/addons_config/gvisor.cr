@@ -11,7 +11,8 @@ module Configuration
         # The runsc build to install: a gVisor release date (20261207, or 20261207.3 as gVisor names
         # its builds) installs from that release's own apt channel, so every node gets the same build
         # and the pin keeps working after newer releases ship. apt cannot select a point release, so a
-        # suffix after the date is ignored and the channel's newest point release is installed. The
+        # suffix after the date is ignored and the channel's newest point release is installed, on new
+        # nodes at setup and on existing ones by the upgrade plan once a newer one ships. The
         # default is pinned like the other addon versions and bumped with hetzner-k3s releases, since
         # gVisor fixes, security ones included, only ship in new releases. "latest" follows the newest
         # release: create looks up its date on every run and rolls the nodes to it.
@@ -34,6 +35,12 @@ module Configuration
         # date of the newest release. Never read from or written to the configuration file.
         @[YAML::Field(ignore: true)]
         property resolved_date : String? = nil
+
+        # The newest build of that date (20261207.4) when create could read it, which the upgrade plan
+        # records so that a newer point release of the same date is rolled out too. Never read from or
+        # written to the configuration file.
+        @[YAML::Field(ignore: true)]
+        property resolved_build : String? = nil
 
         def initialize(@enabled : Bool = false, @version : String = DEFAULT_VERSION)
         end

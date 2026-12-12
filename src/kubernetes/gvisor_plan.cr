@@ -10,7 +10,9 @@ require "json"
 # date it rolled out minutes earlier would therefore find the old finished jobs and report every node
 # as done without running anything. So the version is the date followed by a rollout number that only
 # ever grows (20261207-r3): a new date gets the next number, and an unchanged date keeps its version,
-# so a create that changes nothing starts nothing.
+# so a create that changes nothing starts nothing. gVisor also replaces a date's build with point
+# releases (20261207.3, then 20261207.4) on the same channel, so the plan records the build it was
+# applied for, and a newer build of the same date takes the next number too.
 class Kubernetes::GVisorPlan
   NAME             = "gvisor"
   NAMESPACE        = "system-upgrade"
@@ -23,6 +25,7 @@ class Kubernetes::GVisorPlan
   JOB_NODE_LABEL   = "upgrade.cattle.io/node"
   MANAGED_BY_LABEL = "app.kubernetes.io/managed-by"
   MANAGED_BY       = "hetzner-k3s"
+  BUILD_ANNOTATION = "hetzner-k3s.io/gvisor-build"
   VERSION_FORMAT   = /\A(\d{8})-r(\d+)\z/
   REQUEST_TIMEOUT  = "15s"
   POLL_INTERVAL    = 5.seconds
@@ -53,8 +56,10 @@ class Kubernetes::GVisorPlan
   # this rollout, not a build any node is known to run: the rollout to it may have failed. It is nil
   # for a new plan and for a retry, whose plan date is the date being retried. `failed_nodes` are the
   # nodes whose job failed in the rollout a retry repeats: the retry is what upgrades them.
+  # `previous_build` is set for a rollout of a newer point release of an unchanged date, and names
+  # the build the plan was applied for before.
   record Rollout, version : String, date : String, previous_date : String?, nodes : Array(String), applied_at : Time,
-    retry : Bool = false, failed_nodes : Array(String) = [] of String
+    retry : Bool = false, failed_nodes : Array(String) = [] of String, previous_build : String? = nil
 
   # A failure that stops create.
   class Error < Exception
@@ -81,7 +86,8 @@ class Kubernetes::GVisorPlan
 
   # The version that names the next rollout of `date`, given the version the cluster's plan has now
   # and the versions on the jobs the controller still keeps. An unchanged date keeps its version,
-  # unless that version failed on a node (`retry`). Otherwise the number goes above every one in use,
+  # unless that version failed on a node or a newer build of the date is out (`retry`, which starts a
+  # new rollout of the same date). Otherwise the number goes above every one in use,
   # the jobs included. The controller keeps a finished job for 15 minutes and names it after the
   # version, so a version that already has a Failed job gets no new one for that node: a plan
   # re-created after a deletion, or a retry of the same date, would stop at once on the old failure.
@@ -98,14 +104,15 @@ class Kubernetes::GVisorPlan
     VERSION_FORMAT.match(version || "").try(&.[1])
   end
 
-  def self.manifest(version : String, image : String) : String
+  def self.manifest(version : String, image : String, build : String? = nil) : String
     {
       apiVersion: "upgrade.cattle.io/v1",
       kind:       "Plan",
       metadata:   {
-        name:      NAME,
-        namespace: NAMESPACE,
-        labels:    {MANAGED_BY_LABEL => MANAGED_BY},
+        name:        NAME,
+        namespace:   NAMESPACE,
+        labels:      {MANAGED_BY_LABEL => MANAGED_BY},
+        annotations: build ? {BUILD_ANNOTATION => build} : {} of String => String,
       },
       spec: {
         concurrency:        1,
@@ -154,13 +161,17 @@ class Kubernetes::GVisorPlan
     raise Error.new("Could not read the gVisor upgrade plan: unexpected kubectl output")
   end
 
-  def apply(date : String, image : String) : Rollout
+  # `build` is the newest build of `date` that create read from gVisor's repository (20261207.4), nil
+  # when it could not be read.
+  def apply(date : String, image : String, build : String? = nil) : Rollout
     # The CRD is applied a moment earlier on a new cluster, and a Plan cannot be created before the
     # API server serves it.
     established = kubectl(["wait", "--for", "condition=established", "crd/#{CRD}", "--timeout=60s"])
     raise Error.new("The System Upgrade Controller's Plan resource is not available: #{last_line(established.output)}") unless established.success
 
-    current = current_version
+    plan = current_plan
+    current = plan.try(&.["spec"]?).try(&.["version"]?).try(&.as_s?)
+    current_build = plan.try(&.["metadata"]?).try(&.["annotations"]?).try(&.[BUILD_ANNOTATION]?).try(&.as_s?)
     jobs = read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a
     job_versions = jobs.compact_map { |job| label(job, VERSION_LABEL) }
     plan_date = self.class.date_of(current)
@@ -169,22 +180,28 @@ class Kubernetes::GVisorPlan
     failed_nodes = jobs.select { |job| label(job, VERSION_LABEL) == current && condition_true?(job, "Failed") }
       .compact_map { |job| label(job, JOB_NODE_LABEL) }
     retry = !current.nil? && plan_date == date && !failed_nodes.empty?
-    version = self.class.next_version(date, current, job_versions, retry)
+    # A newer point release of the same date: the nodes run the build the plan was applied for. A plan
+    # that records no build gets one now, with no rollout, and an unreadable repository keeps it.
+    point_release = !retry && !current.nil? && plan_date == date && !build.nil? && !current_build.nil? && build != current_build
+    version = self.class.next_version(date, current, job_versions, retry || point_release)
     nodes = node_names
     applied_at = @now.call
 
-    applied = kubectl(["apply", "-f", "-"], self.class.manifest(version, image))
+    applied = kubectl(["apply", "-f", "-"], self.class.manifest(version, image, build || current_build))
     raise Error.new("Could not apply the gVisor upgrade plan: #{last_line(applied.output)}") unless applied.success
 
     if current.nil?
       log_line "Created the gVisor upgrade plan for #{date}"
     elsif retry
       log_line "Retrying the gVisor upgrade to #{date}, which failed on a node before, one node at a time"
+    elsif point_release
+      log_line "Moving the gVisor upgrade plan from build #{current_build} to #{build} of #{date}; it upgrades the nodes one at a time"
     elsif plan_date != date
       log_line "Moving the gVisor upgrade plan from #{plan_date || current} to #{date}; it upgrades the nodes one at a time"
     end
 
-    Rollout.new(version, date, retry ? nil : plan_date, nodes, applied_at, retry, retry ? failed_nodes : [] of String)
+    Rollout.new(version, date, retry ? nil : plan_date, nodes, applied_at, retry, retry ? failed_nodes : [] of String,
+      point_release ? current_build : nil)
   end
 
   # Removes the plan of a cluster whose configuration no longer enables gVisor, so nodes that join
@@ -286,9 +303,15 @@ class Kubernetes::GVisorPlan
       log_line "Not upgraded yet because they are not Ready: #{not_ready.join(", ")}. The plan upgrades them once they are back."
     end
 
-    log_line "runsc #{rollout.date} is on all #{done.size} nodes" if done.size == total && total > 0 && rollout.previous_date != rollout.date
+    log_line "runsc #{rollout.date} is on all #{done.size} nodes" if done.size == total && total > 0 && new_build?(rollout)
 
     report_pods_on_previous_build(rollout, read_json(JOBS_PATH, "the gVisor upgrade jobs")["items"].as_a)
+  end
+
+  # Whether the rollout moves the nodes to another build: a new date, or a newer build of the same one.
+  # A retry has no previous date and counts too.
+  private def new_build?(rollout : Rollout) : Bool
+    rollout.previous_date != rollout.date || !rollout.previous_build.nil?
   end
 
   private def raise_blocked(rollout : Rollout, node : String, done : Int32) : NoReturn
@@ -313,7 +336,7 @@ class Kubernetes::GVisorPlan
     if rollout.retry
       nodes = rollout.failed_nodes & rollout.nodes
     else
-      return if rollout.previous_date.nil? || rollout.previous_date == rollout.date
+      return if rollout.previous_date.nil? || !new_build?(rollout)
       nodes = rollout.nodes
     end
 
@@ -368,7 +391,8 @@ class Kubernetes::GVisorPlan
 
   private def recovery_hint(rollout : Rollout, node : String?) : String
     node_text = node ? "#{node} stays cordoned and " : ""
-    back = rollout.previous_date.try { |date| " Or put the plan back on #{date}, the date it had before: set addons.gvisor.version to #{date} and run create again." } || ""
+    previous = rollout.previous_date
+    back = previous && previous != rollout.date ? " Or put the plan back on #{previous}, the date it had before: set addons.gvisor.version to #{previous} and run create again." : ""
 
     "#{node_text}the nodes after it were not touched. " \
     "The job logs: kubectl -n #{NAMESPACE} logs -l upgrade.cattle.io/plan=#{NAME} -c upgrade. " \

@@ -40,10 +40,12 @@ class Kubernetes::Software::GVisor
 
     if date = gvisor.configured_date
       begin
-        unless GVisorChannel.newest_build(date, fetcher)
+        build = GVisorChannel.newest_build(date, fetcher)
+        unless build
           raise Kubernetes::GVisorPlan::Error.new("addons.gvisor.version is #{gvisor.version}, but gVisor published no release on #{date}. " \
                                                   "`hetzner-k3s releases --gvisor` lists the releases.")
         end
+        gvisor.resolved_build = build
       rescue ex : GVisorChannel::Unreadable
         output.puts "#{LOG_PREFIX} Could not check that #{date} is a gVisor release (#{ex.message}), continuing: the nodes check it again"
       end
@@ -57,6 +59,7 @@ class Kubernetes::Software::GVisor
       raise GVisorChannel::Unreadable.new("the #{GVisorChannel::LATEST_CHANNEL} channel does not exist") unless build
 
       gvisor.resolved_date = build.split(".").first
+      gvisor.resolved_build = build
       output.puts "#{LOG_PREFIX} addons.gvisor.version is latest, and the newest gVisor release is #{build}"
     rescue ex : GVisorChannel::Unreadable
       kept = Kubernetes::GVisorPlan.date_of(plan_version.call)
@@ -109,8 +112,13 @@ class Kubernetes::Software::GVisor
     exit 1
   end
 
+  # Applies the plan for the date and build resolve_version settled on.
+  def self.apply_plan(plan : Kubernetes::GVisorPlan, gvisor : Configuration::Models::AddonsConfig::GVisor) : Kubernetes::GVisorPlan::Rollout
+    plan.apply(gvisor.channel, Configuration::Models::AddonsConfig::GVisor::UPGRADE_IMAGE, gvisor.resolved_build)
+  end
+
   private def apply_upgrade_plan : Nil
-    @rollout = plan.apply(settings.addons.gvisor.channel, Configuration::Models::AddonsConfig::GVisor::UPGRADE_IMAGE)
+    @rollout = self.class.apply_plan(plan, settings.addons.gvisor)
   rescue ex : Kubernetes::GVisorPlan::Error
     log_line ex.message.to_s, log_prefix: default_log_prefix
     exit 1
