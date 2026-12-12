@@ -15,7 +15,9 @@ private class FakeCluster
   property crd_established = true
   property unreachable = false
   # As kubectl prints it: its note on which pod it read comes first, on stderr.
-  property job_log = "Found 7 pods, using pod/apply-gvisor-on-worker1-with-abcde-x1\nERROR: the gVisor apt channel 20200101 does not exist; check addons.gvisor.version\n"
+  property job_log = "Found 7 pods, using pod/apply-gvisor-on-worker1-with-abcde-x1\n" \
+                     "Reading package lists...\n" \
+                     "ERROR: the gVisor apt channel 20200101 does not exist; check addons.gvisor.version\n"
   getter calls = [] of Array(String)
   getter polls = 0
   property on_poll : Proc(Int32, Nil) = Proc(Int32, Nil).new { |_| nil }
@@ -236,17 +238,26 @@ describe Kubernetes::GVisorPlan do
 
       rollout.version.should eq("20261130-r4")
       rollout.retry.should be_true
+      rollout.failed_nodes.should eq(["worker2"])
       rollout.previous_date.should be_nil
       cluster.output.to_s.should contain("Retrying the gVisor upgrade to 20261130, which failed on a node before, one node at a time")
 
       cluster.controller_status("20261130-r4", "h4", ["worker2"])
+      cluster.pods = {
+        "worker1" => [cluster.pod("apps", "upgraded-by-failed-run", "2026-12-11T18:00:00Z")],
+        "worker2" => [cluster.pod("apps", "before-retry", "2026-12-11T19:30:00Z"),
+                      cluster.pod("apps", "after-retry", "2026-12-11T20:10:00Z")],
+      }
       cluster.on_poll = Proc(Int32, Nil).new do |_|
         cluster.upgrade("worker1", "h4")
         cluster.upgrade("worker2", "h4")
+        cluster.jobs = cluster.jobs + [cluster.job("worker2", "20261130-r4", completed: "2026-12-11T20:05:00Z")]
       end
       cluster.plan_object.wait(rollout)
 
-      cluster.output.to_s.should contain("runsc 20261130 is on all 2 nodes")
+      output = cluster.output.to_s
+      output.should contain("runsc 20261130 is on all 2 nodes")
+      output.should contain("1 gVisor pod started before runsc was upgraded on its node and keeps its earlier build until restarted: apps/before-retry.")
     end
 
     it "keeps the version of an unchanged date when only an earlier rollout failed" do
@@ -374,6 +385,8 @@ describe Kubernetes::GVisorPlan do
       message.should contain("Once the cause is fixed, run create again: it retries 20261207 with a new job.")
       message.should contain("Or put the plan back on 20261130, the date it had before: set addons.gvisor.version to 20261130 and run create again.")
       message.should_not contain("Found 7 pods")
+      message.should contain("Last lines of its log:\nReading package lists...\nERROR: the gVisor apt channel 20200101 does not exist; " \
+                             "check addons.gvisor.version\n")
       message.should contain("kubectl -n system-upgrade delete plan gvisor, then kubectl uncordon the node")
       cluster.calls.should contain(["logs", "-n", "system-upgrade", "job/apply-gvisor-on-worker1-with-abcde", "-c", "upgrade", "--tail=15", "--request-timeout=15s"])
     end
