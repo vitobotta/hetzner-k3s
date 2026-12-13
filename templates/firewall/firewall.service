@@ -1,7 +1,10 @@
 [Unit]
 Description=K3s Node Firewall Service
-# Start AFTER k3s so kube-router has already set up its iptables chains
-# This prevents race condition where kube-router modifies INPUT after firewall restore
+# Ordered after k3s since earlier versions restored a saved filter table that k3s then changed.
+# The rules now live in their own chain, applied atomically and checked on every pass of the
+# daemon, so they no longer depend on this order. Moving the unit before k3s also needs the
+# start to wait for the rules, because the iptables-persistent restore of rules.v4 at boot cannot
+# apply before the ipsets it references exist.
 After=network-online.target k3s.service
 Wants=network-online.target
 
