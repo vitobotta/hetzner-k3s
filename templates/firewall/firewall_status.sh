@@ -105,9 +105,16 @@ check_iptables() {
 
     echo "Key Rules Check:"
     local rules
-    rules=$(iptables -S INPUT 2>/dev/null)
+    rules=$(iptables -S HETZNER-K3S-INPUT 2>/dev/null)
+
+    if iptables -S INPUT 2>/dev/null | grep -qxF -- "-A INPUT -j HETZNER-K3S-INPUT"; then
+        echo "  [OK] INPUT jumps to HETZNER-K3S-INPUT"
+    else
+        echo "  [MISSING] jump from INPUT to HETZNER-K3S-INPUT"
+    fi
 
     local checks=(
+        "Established connections:--ctstate RELATED,ESTABLISHED"
         "ICMP:-p icmp"
         "Nodes ipset:--match-set nodes"
         "External nodes ipset:--match-set external_nodes"
@@ -128,6 +135,9 @@ check_iptables() {
     echo
     echo "INPUT Chain (full):"
     iptables -L INPUT -v --line-numbers 2>/dev/null
+    echo
+    echo "HETZNER-K3S-INPUT Chain (full):"
+    iptables -L HETZNER-K3S-INPUT -v --line-numbers 2>/dev/null
 }
 
 check_service() {

@@ -727,16 +727,10 @@ describe "the local firewall's saved state" do
           fi
         }
         iptables() { :; }
-        iptables-save() {
-          echo "iptables-save $*" >> "#{directory}/calls"
-          if [ "$*" != "-t filter" ]; then
-            printf '*raw\\n:HETZNER-K3S-METADATA - [0:0]\\n-A HETZNER-K3S-METADATA -s 10.244.0.0/16 -j DROP\\nCOMMIT\\n'
-          fi
-          printf '*filter\\n:INPUT DROP [0:0]\\n-A INPUT -m set --match-set nodes src -j ACCEPT\\n-A OUTPUT -d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT --reject-with icmp-port-unreachable\\n-A FORWARD -j KUBE-FORWARD\\nCOMMIT\\n'
-        }
+        iptables-save() { echo "iptables-save $*" >> "#{directory}/calls"; }
         BASH
 
-      output = run_bash(stubs + "\n" + without_main(rendered, "save_ipsets && save_iptables && restore_ipsets"), directory)
+      output = run_bash(stubs + "\n" + without_main(rendered, "save_ipsets && write_rules_file && restore_ipsets"), directory)
       output[:status].success?.should be_true
 
       File.read_lines("#{directory}/ipsets.v4").should eq([
@@ -745,13 +739,196 @@ describe "the local firewall's saved state" do
         "create allowed_networks_k8s_api hash:net family inet",
         "create external_nodes hash:net family inet",
       ])
-      rules = File.read("#{directory}/rules.v4")
-      rules.should contain("-A INPUT -m set --match-set nodes src -j ACCEPT")
-      rules.should_not contain("HETZNER-K3S-METADATA")
-      rules.should_not contain("169.254.169.254")
-      rules.should_not contain("KUBE-")
+      rules = File.read_lines("#{directory}/rules.v4")
+      rules.first(6).should eq(["*filter", ":INPUT DROP [0:0]", ":FORWARD ACCEPT [0:0]", ":OUTPUT ACCEPT [0:0]",
+                                ":HETZNER-K3S-INPUT - [0:0]", "-A INPUT -j HETZNER-K3S-INPUT"])
+      rules.should contain("-A HETZNER-K3S-INPUT -m set --match-set nodes src -j ACCEPT")
+      rules.last.should eq("COMMIT")
+      rules.join("\n").should_not contain("HETZNER-K3S-METADATA")
+      rules.join("\n").should_not contain("169.254.169.254")
+      rules.join("\n").should_not contain("KUBE-")
+      # Written from the script's own rules, never copied out of the live table.
+      File.read("#{directory}/calls").should_not contain("iptables-save")
       File.read("#{directory}/calls").should contain("ipset restore -exist -f #{directory}/ipsets.v4")
     end
+  end
+end
+
+# The rules the local firewall keeps in front of INPUT, applied against an iptables that keeps
+# INPUT (with its policy) and the HETZNER-K3S-INPUT chain in files. `iptables-restore` applies the
+# lines a --noflush transaction can carry here, as the real one does: ":INPUT X" sets the policy,
+# ":HETZNER-K3S-INPUT" empties the chain, "-A" appends and "-D" removes the first matching rule.
+private def firewall_rules_run(call : String, input : Array(String), chain : Array(String)? = nil,
+                               restore_fails : Bool = false, yaml : String = public_yaml)
+  result = {status: Process::Status.new(0), output: "", calls: [] of String, input: [] of String, chain: [] of String, restore_input: ""}
+  in_temp_directory do |directory|
+    rendered = ""
+    RoutingSpec.with_loader(yaml) { |loader| rendered = Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings) }
+    rendered = rendered.gsub("/etc/iptables/", "#{directory}/")
+    File.write("#{directory}/input", (input + [""]).join("\n"))
+    File.write("#{directory}/chain", (chain + [""]).join("\n")) if chain
+    File.write("#{directory}/restore-fails", "") if restore_fails
+
+    stubs = <<-BASH
+      FW=#{directory}
+      iptables() {
+        [ "$1" = "-w" ] && shift
+        echo "$*" >> "$FW/calls"
+        case "$*" in
+          "-S INPUT") cat "$FW/input" ;;
+          "-S HETZNER-K3S-INPUT") [ -f "$FW/chain" ] || return 1; echo "-N HETZNER-K3S-INPUT"; cat "$FW/chain" ;;
+          *) return 0 ;;
+        esac
+      }
+      iptables-restore() {
+        echo "restore $*" >> "$FW/calls"
+        cat > "$FW/restore-input"
+        [ -f "$FW/restore-fails" ] && return 1
+        local line rule
+        while IFS= read -r line; do
+          case "$line" in
+            ":INPUT "*)
+              rule=${line#:INPUT }
+              awk -v p="-P INPUT ${rule%% *}" '/^-P INPUT / { print p; next } { print }' "$FW/input" > "$FW/input.new" && mv "$FW/input.new" "$FW/input" ;;
+            ":HETZNER-K3S-INPUT "*) : > "$FW/chain" ;;
+            "-A HETZNER-K3S-INPUT "*) echo "$line" >> "$FW/chain" ;;
+            "-A INPUT "*) echo "$line" >> "$FW/input" ;;
+            "-D INPUT "*)
+              awk -v l="-A INPUT ${line#-D INPUT }" '!done && $0 == l { done = 1; next } { print }' "$FW/input" > "$FW/input.new" && mv "$FW/input.new" "$FW/input" ;;
+          esac
+        done < "$FW/restore-input"
+      }
+      iptables-save() { echo "iptables-save $*" >> "$FW/calls"; }
+      sleep() { :; }
+      BASH
+
+    output = run_bash(stubs + "\n" + without_main(rendered, call), directory)
+    read = ->(name : String) { File.exists?("#{directory}/#{name}") ? File.read("#{directory}/#{name}") : "" }
+    lines = ->(name : String) { read.call(name).lines.reject(&.empty?) }
+    result = {status: output[:status], output: output[:output], calls: lines.call("calls"), input: lines.call("input"),
+              chain: lines.call("chain").reject(&.starts_with?("-N")), restore_input: read.call("restore-input")}
+  end
+  result
+end
+
+FIREWALL_CHAIN_RULES = [
+  "-A HETZNER-K3S-INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -i lo -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -p icmp -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -p tcp -m multiport --dports 30000:32767 -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -p udp -m multiport --dports 30000:32767 -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -s 10.244.0.0/16 -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -s 10.43.0.0/16 -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -m set --match-set nodes src -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -m set --match-set external_nodes src -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -p tcp -m tcp --dport 6443 -m set --match-set allowed_networks_k8s_api src -j ACCEPT",
+  "-A HETZNER-K3S-INPUT -p tcp -m tcp --dport 22 -m set --match-set allowed_networks_ssh src -j ACCEPT",
+]
+
+# What versions before the chain left in INPUT, between the entries of k3s.
+OLD_INPUT = [
+  "-P INPUT DROP",
+  %(-A INPUT -m comment --comment "kube-router netpol - 4IA2OSFRMVNDXBVV" -j KUBE-ROUTER-INPUT),
+  %(-A INPUT -d 10.43.0.10/32 -p udp -m udp --dport 53 -m comment --comment "NodeLocal DNS Cache: allow DNS traffic" -j ACCEPT),
+  "-A INPUT -j KUBE-FIREWALL",
+] + FIREWALL_CHAIN_RULES.map(&.sub("-A HETZNER-K3S-INPUT ", "-A INPUT ")) + [
+  "-A INPUT -p tcp -m tcp --dport 2222 -m set --match-set allowed_networks_ssh src -j ACCEPT",
+]
+
+K3S_INPUT = OLD_INPUT.first(4)
+
+describe "the local firewall's rules" do
+  around_each { |example| with_clean_secrets { example.run } }
+
+  it "applies them in one --noflush transaction and never flushes INPUT or adds to it one rule at a time" do
+    result = firewall_rules_run("apply_rules", input: ["-P INPUT ACCEPT"])
+
+    result[:status].success?.should be_true
+    result[:restore_input].should eq((["*filter", ":INPUT DROP [0:0]", ":OUTPUT ACCEPT [0:0]", ":HETZNER-K3S-INPUT - [0:0]"] +
+                                      FIREWALL_CHAIN_RULES + ["-A INPUT -j HETZNER-K3S-INPUT", "COMMIT"]).join("\n") + "\n")
+    result[:calls].should contain("restore -w --noflush")
+    result[:calls].none? { |call| call.matches?(/^(-F|-P|-A|-I|-D)( |$)/) }.should be_true
+    result[:input].should eq(["-P INPUT DROP", "-A INPUT -j HETZNER-K3S-INPUT"])
+    result[:chain].should eq(FIREWALL_CHAIN_RULES)
+  end
+
+  it "moves the rules older versions kept in INPUT into the chain in the same transaction, and leaves the entries of k3s alone" do
+    result = firewall_rules_run("apply_rules", input: OLD_INPUT)
+
+    result[:status].success?.should be_true
+    deletes = result[:restore_input].lines.select(&.starts_with?("-D INPUT "))
+    deletes.size.should eq(FIREWALL_CHAIN_RULES.size + 1)
+    deletes.should contain("-D INPUT -p tcp -m tcp --dport 2222 -m set --match-set allowed_networks_ssh src -j ACCEPT")
+    result[:input].should eq(K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"])
+    result[:chain].should eq(FIREWALL_CHAIN_RULES)
+  end
+
+  it "adds the jump only when it is missing, and removes a second one" do
+    once = firewall_rules_run("apply_rules", input: K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"], chain: FIREWALL_CHAIN_RULES)
+    once[:restore_input].should_not contain("INPUT -j HETZNER-K3S-INPUT")
+    once[:input].should eq(K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"])
+
+    twice = firewall_rules_run("apply_rules", input: K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"] * 2, chain: FIREWALL_CHAIN_RULES)
+    twice[:restore_input].lines.count("-D INPUT -j HETZNER-K3S-INPUT").should eq(1)
+    twice[:input].count("-A INPUT -j HETZNER-K3S-INPUT").should eq(1)
+  end
+
+  it "accepts only the IPv4 networks of a dual-stack cluster_cidr" do
+    yaml = public_yaml(extra_networking: "  cluster_cidr: 10.244.0.0/16,fd00:10:244::/56\n")
+    result = firewall_rules_run("apply_rules", input: ["-P INPUT ACCEPT"], yaml: yaml)
+
+    result[:chain].should contain("-A HETZNER-K3S-INPUT -s 10.244.0.0/16 -j ACCEPT")
+    result[:restore_input].should_not contain("fd00")
+  end
+
+  it "fails after three attempts when every transaction is refused, and changes nothing" do
+    result = firewall_rules_run("apply_rules", input: OLD_INPUT, restore_fails: true)
+
+    result[:status].success?.should be_false
+    result[:calls].count("restore -w --noflush").should eq(3)
+    result[:input].should eq(OLD_INPUT)
+  end
+
+  {
+    "the jump was removed"                   => "iptables_drop_jump",
+    "the chain was emptied"                  => ": > \"$FW/chain\"",
+    "the policy was set to ACCEPT"           => "awk '{ sub(/^-P INPUT DROP$/, \"-P INPUT ACCEPT\"); print }' \"$FW/input\" > \"$FW/i\" && mv \"$FW/i\" \"$FW/input\"",
+    "an old copy put a rule back into INPUT" => "echo '-A INPUT -p icmp -j ACCEPT' >> \"$FW/input\"",
+    "a second jump appeared"                 => "echo '-A INPUT -j HETZNER-K3S-INPUT' >> \"$FW/input\"",
+  }.each do |change, command|
+    it "applies them again when #{change}" do
+      drop_jump = %(iptables_drop_jump() { grep -vxF -- "-A INPUT -j HETZNER-K3S-INPUT" "$FW/input" > "$FW/i"; mv "$FW/i" "$FW/input"; })
+      result = firewall_rules_run("#{drop_jump}\napply_rules && rules_in_place && #{command} && ! rules_in_place && ensure_rules && rules_in_place",
+        input: K3S_INPUT)
+
+      result[:status].success?.should be_true
+      result[:calls].count("restore -w --noflush").should eq(2)
+      result[:output].should contain("The firewall rules are missing or were changed, applying them again")
+      result[:input].should eq(K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"])
+      result[:chain].should eq(FIREWALL_CHAIN_RULES)
+    end
+  end
+
+  it "leaves rules that are in place alone" do
+    result = firewall_rules_run("apply_rules && ensure_rules && ensure_rules", input: K3S_INPUT)
+
+    result[:calls].count("restore -w --noflush").should eq(1)
+  end
+
+  it "checks the rules on every pass of the daemon" do
+    rendered = ""
+    RoutingSpec.with_loader(public_yaml) { |loader| rendered = Kubernetes::LocalFirewall::Setup.render_firewall_script(loader.settings) }
+    loop_body = rendered[rendered.index("run_update_loop() {").not_nil!..]
+    loop_body = loop_body[0..loop_body.index("\n}").not_nil!]
+    loop_body.should contain(%(ensure_rules || log "Warning: applying the firewall rules failed, will retry"))
+  end
+
+  it "builds the rules from the script when the daemon starts, never from a saved copy of the whole table" do
+    result = firewall_rules_run("ipset() { :; }\nstart_from_saved_state", input: K3S_INPUT)
+
+    result[:status].success?.should be_true
+    result[:calls].select(&.starts_with?("restore")).should eq(["restore -w --noflush"])
+    result[:input].should eq(K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"])
   end
 end
 

@@ -1,5 +1,15 @@
 # Important Upgrade Notes
 
+## The Local Firewall No Longer Locks Nodes Out - Sunday, December 13, 2026
+
+This applies to clusters with `use_local_firewall: true`, which have no private network.
+
+Until now, the local firewall emptied the `INPUT` chain, set its policy to `DROP` and then added its allow entries back one at a time. On Flannel clusters, k3s's network policy controller rewrites the whole filter table from a copy every few minutes. A copy taken during that setup was written back as an `INPUT` that dropped everything, and the node lost SSH, the Kubernetes API and its kubelet until it rebooted. The firewall service also restored a saved copy of the whole filter table every time it started, which happens on every `create` and every boot. That restore deleted the chains of k3s, so NetworkPolicies stopped being enforced, and kube-proxy lost some of its entries, until k3s wrote them again.
+
+The allow entries now live in a chain of their own, `HETZNER-K3S-INPUT`. `INPUT` holds only a jump to it, after the entries of k3s, and keeps its `DROP` policy. The chain is built in one `iptables-restore --noflush` transaction that touches nothing else, so a copy of the table always holds a complete set. Every 10 seconds the firewall service compares the chain, the jump and the policy with what it applied, and applies them again if something has removed or changed them.
+
+**The next `create` moves the allow entries on every node.** In the same transaction it removes them from `INPUT` and adds the chain, so access never drops. Nothing restarts apart from the firewall service. `firewall-status` on a node now reports the jump and the entries in the chain.
+
 ## gVisor Upgrades Roll Through the System Upgrade Controller - Saturday, December 12, 2026
 
 Until now, `create` upgraded runsc on the masters and cloud workers all at the same time, and it never upgraded a node set to `latest`. Now `create` gives a `gvisor` plan to the System Upgrade Controller, which moves every node with runsc to the configured release one node at a time: it cordons the node, installs the build, starts one sandbox with it as a check, and uncordons the node. Pods are not evicted. `create` waits for the rollout and lists the gVisor pods that still run the old build.
