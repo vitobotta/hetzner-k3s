@@ -863,6 +863,22 @@ describe "the local firewall's rules" do
     result[:chain].should eq(FIREWALL_CHAIN_RULES)
   end
 
+  it "removes the NodePort entries an older version left in INPUT after the NodePort setting changed" do
+    old_nodeports = ["-A INPUT -p tcp -m multiport --dports 30000:32767 -j ACCEPT",
+                     "-A INPUT -p udp -m multiport --dports 30000:32767 -j ACCEPT"]
+    {
+      "turned off"  => "  node_port_firewall_enabled: false\n",
+      "a new range" => "  node_port_range: \"31000-31999\"\n",
+    }.each do |_change, networking|
+      result = firewall_rules_run("apply_rules && rules_in_place", input: K3S_INPUT + old_nodeports,
+        yaml: public_yaml(extra_networking: networking))
+
+      result[:status].success?.should be_true
+      result[:input].should eq(K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"])
+      result[:chain].none?(&.includes?("30000:32767")).should be_true
+    end
+  end
+
   it "adds the jump only when it is missing, and removes a second one" do
     once = firewall_rules_run("apply_rules", input: K3S_INPUT + ["-A INPUT -j HETZNER-K3S-INPUT"], chain: FIREWALL_CHAIN_RULES)
     once[:restore_input].should_not contain("INPUT -j HETZNER-K3S-INPUT")

@@ -8,7 +8,7 @@ Until now, the local firewall emptied the `INPUT` chain, set its policy to `DROP
 
 The allow entries now live in a chain of their own, `HETZNER-K3S-INPUT`. `INPUT` holds only a jump to it, after the entries of k3s, and keeps its `DROP` policy. The chain is built in one `iptables-restore --noflush` transaction that touches nothing else, so a copy of the table always holds a complete set. Every 10 seconds the firewall service compares the chain, the jump and the policy with what it applied, and applies them again if something has removed or changed them.
 
-**The next `create` moves the allow entries on every node.** In the same transaction it removes them from `INPUT` and adds the chain, so access never drops. Nothing restarts apart from the firewall service. `firewall-status` on a node now reports the jump and the entries in the chain.
+**The next `create` moves the allow entries on every node.** In the same transaction it removes them from `INPUT` and adds the chain, so access never drops. On the nodes nothing restarts apart from the firewall service. On a cluster with autoscaled pools the cluster autoscaler pod also restarts once, because the node setup it hands to new nodes carries the new script. `firewall-status` on a node now reports the jump and the entries in the chain.
 
 ## gVisor Upgrades Roll Through the System Upgrade Controller - Saturday, December 12, 2026
 

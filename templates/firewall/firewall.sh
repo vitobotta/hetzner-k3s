@@ -242,12 +242,15 @@ firewall_rules() {
 }
 
 # The rules versions before this one kept in INPUT itself, read from `iptables -S INPUT` ($1). The
-# ipset rules match on any port, so an SSH port changed since then is cleaned up too.
+# ipset and NodePort rules match on any port, so an SSH port or a NodePort setting changed since then
+# is cleaned up too: without the flush older versions did, a NodePort range left behind here would
+# stay open.
 legacy_input_rules() {
     local input=$1
     {
         grep -xF -f <(firewall_rules INPUT) <<<"$input" || true
         grep -xE -- "-A INPUT (-p tcp -m tcp --dport [0-9]+ )?-m set --match-set ($IPSET_NODES|$IPSET_EXTERNAL_NODES|$IPSET_API|$IPSET_SSH) src -j ACCEPT" <<<"$input" || true
+        grep -xE -- "-A INPUT -p (tcp|udp) -m multiport --dports [0-9:,]+ -j ACCEPT" <<<"$input" || true
     } | awk '!seen[$0]++'
 }
 
@@ -299,8 +302,11 @@ apply_rules() {
     return 1
 }
 
-# For a restore at boot by iptables-persistent. Only this script's rules: the chains of k3s, the CNI
-# and the metadata guard belong to them, and a restored copy would bring back stale addresses.
+# The rules as iptables-persistent saves them. Only this script's rules: the chains of k3s, the CNI
+# and the metadata guard belong to them, and a restored copy would bring back stale addresses. The
+# restore iptables-persistent attempts at boot fails, because the ipsets these rules reference do not
+# exist yet at that point, so a node accepts everything until firewall.service starts and applies
+# them; nothing in this script depends on that restore.
 write_rules_file() {
     mkdir -p "$(dirname "$IPTABLES_RULES_FILE")"
     {
