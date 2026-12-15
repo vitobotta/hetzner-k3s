@@ -64,6 +64,8 @@ It is waiting for the node to power on, to be attached to the private network, a
 
 Each SSH wait prints the elapsed time, the attempt count and the reason it is not ready yet, so a run that is merely slow looks different from one that cannot work.
 
+For a rough baseline, [measurements of new Hetzner VMs](https://nocthost.com/deploy-time) show a median of about 35 seconds from provisioning to an open SSH port. The cluster readiness checks also need private networking and an authenticated SSH connection.
+
 **If it fails**, the message names the cause. `SSH command failed ... Permission denied` means the key is not the one on the server: check `networking.ssh` and `existing_ssh_key_name`. `no route to host` or timeouts point at the network: check `allowed_networks` and the Hetzner firewall rules. For more detail, run with `DEBUG=true`.
 
 ### Cluster Creation Fails after Node Creation
